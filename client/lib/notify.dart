@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'desktop.dart';
+import 'secure_token.dart';
 import 'widgets/common.dart';
 
 const kNotifyEnabled = 'notify_enabled';
@@ -113,9 +114,10 @@ Future<void> applySchedule() async {
     _desktopSoon?.cancel();
     _desktopSoon = null;
     if (on) {
-      _desktopTimer = Timer.periodic(Duration(hours: hours), (_) => checkForUpdates());
-      // check shortly after start (and when hidden in the tray) too
-      _desktopSoon = Timer(const Duration(seconds: 20), () => checkForUpdates());
+      // Desktop polls the user's own server /changes every 20 minutes (free, no 17TRACK quota).
+      _desktopTimer = Timer.periodic(const Duration(minutes: 20), (_) => checkForUpdates(refreshFirst: false));
+      // Check shortly after start (and when hidden in the tray) too.
+      _desktopSoon = Timer(const Duration(seconds: 20), () => checkForUpdates(refreshFirst: false));
     }
   }
 }
@@ -165,7 +167,8 @@ Future<void> enqueueImmediateCheck() async {
   if (!(enabled && hours > 0)) return;
   final p = await SharedPreferences.getInstance();
   await p.reload();
-  if ((p.getString('token') ?? '').isEmpty) return;
+  final tok = await readSavedToken(p);
+  if ((tok ?? '').isEmpty) return;
   try {
     await Workmanager().registerOneOffTask('pb-check-once', _taskName,
         constraints: Constraints(networkType: NetworkType.connected),
@@ -228,14 +231,15 @@ Future<void> _maybeAskBatteryExemption(BuildContext context) async {
 }
 
 /// Shared by the background job and the desktop timer.
-/// Returns the number of notifications shown.
+/// Returns the number of notifications shown, or -1 if the server check failed
+/// (used by Android WorkManager to retry transient failures).
 Future<int> checkForUpdates({bool refreshFirst = true}) async {
   final p = await SharedPreferences.getInstance();
   await p.reload();
   final enabled = p.getBool(kNotifyEnabled) ?? true;
   final base = (p.getString('server_url') ?? '').replaceAll(RegExp(r'/+$'), '');
-  final token = p.getString('token');
-  if (!enabled || base.isEmpty || token == null) return 0;
+  final token = await readSavedToken(p);
+  if (!enabled || base.isEmpty || token == null || token.isEmpty) return 0;
   final h = {'Accept': 'application/json', 'Authorization': 'Bearer $token'};
   Uri u(String path, [Map<String, String>? q]) => Uri.parse('$base/api/v1$path').replace(queryParameters: q);
   final client = http.Client();
@@ -246,10 +250,12 @@ Future<int> checkForUpdates({bool refreshFirst = true}) async {
       final r = await client.get(u('/changes/latest'), headers: h).timeout(const Duration(seconds: 30));
       if (r.statusCode == 200) {
         await p.setInt(kNotifyCursor, (jsonDecode(r.body)['latest_id'] as num).toInt());
+        return 0;
       } else if (r.statusCode == 404) {
         await p.setInt(kNotifyCursor, 0); // older server without /changes/latest
+        return 0;
       }
-      return 0;
+      return -1;
     }
     if (refreshFirst) {
       try {
@@ -259,7 +265,8 @@ Future<int> checkForUpdates({bool refreshFirst = true}) async {
     final r = await client
         .get(u('/changes', {'since_id': '$cursor', 'limit': '500'}), headers: h)
         .timeout(const Duration(seconds: 30));
-    if (r.statusCode != 200) return 0;
+    if (r.statusCode == 401) return 0; // logged out / revoked: don't retry forever
+    if (r.statusCode != 200) return -1;
     final rows = (jsonDecode(utf8.decode(r.bodyBytes)) as List).cast<Map<String, dynamic>>();
     if (rows.isEmpty) return 0;
     var maxId = cursor;
@@ -273,7 +280,12 @@ Future<int> checkForUpdates({bool refreshFirst = true}) async {
       }
     }
     var shown = 0;
-    if (byPkg.isNotEmpty && await _initPlugin()) {
+    if (byPkg.isNotEmpty) {
+      // Do NOT advance cursor if plugin init fails or notification permission is not granted,
+      // otherwise alerts would be silently skipped forever.
+      if (!await _initPlugin() || !await permissionGranted()) {
+        return 0;
+      }
       for (final e in byPkg.entries) {
         Map<String, dynamic>? pkg;
         try {
@@ -287,7 +299,7 @@ Future<int> checkForUpdates({bool refreshFirst = true}) async {
     await p.setInt(kNotifyCursor, maxId);
     return shown;
   } catch (_) {
-    return 0;
+    return -1;
   } finally {
     client.close();
   }
@@ -334,7 +346,7 @@ Future<void> showPackageNotification(int packageId, Map<String, dynamic>? pkg, M
 void callbackDispatcher() {
   Workmanager().executeTask((task, input) async {
     WidgetsFlutterBinding.ensureInitialized();
-    await checkForUpdates();
-    return true;
+    final res = await checkForUpdates();
+    return res >= 0;
   });
 }

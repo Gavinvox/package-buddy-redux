@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -87,19 +87,26 @@ def refresh_all(user: User = Depends(current_user), db: Session = Depends(get_db
     cool = config.settings.refresh_cooldown_seconds
     now = datetime.now(timezone.utc)
     seen, due = set(), []
+    min_wait: float | None = None
     for p in pkgs:
         sh = p.shipment
         if sh is None or sh.id in seen or not sh.registered or sh.tracking_stopped:
             continue
         seen.add(sh.id)
         last = aware(sh.last_polled_at)
-        if last is None or (now - last).total_seconds() >= cool:
+        elapsed = (now - last).total_seconds() if last is not None else cool
+        if last is None or elapsed >= cool:
             due.append(sh)
+        else:
+            rem = cool - elapsed
+            min_wait = rem if min_wait is None else min(min_wait, rem)
     try:
         n = tracking.refresh_shipments(db, due) if due else 0
     except Track17Error as e:
         raise HTTPException(502, str(e)) from e
-    return {"refreshed": n, "checked": len(due), "skipped_recent": len(seen) - len(due)}
+    skipped = len(seen) - len(due)
+    retry_after = max(1, int(min_wait + 0.999)) if (not due and skipped > 0 and min_wait is not None) else 0
+    return {"refreshed": n, "checked": len(due), "skipped_recent": skipped, "retry_after_seconds": retry_after}
 
 
 @router.get("/packages/{pid}", response_model=PackageOut, summary="One package, with events")
@@ -154,7 +161,7 @@ def track_package(pid: int, user: User = Depends(current_user), db: Session = De
 
 
 @router.post("/packages/{pid}/refresh", response_model=PackageOut, summary="Check 17TRACK for this package now (free)")
-def refresh_package(pid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def refresh_package(pid: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     p = _own(db, user, pid)
     sh = p.shipment
     if p.tracking_mode != "tracked" or sh is None:
@@ -164,8 +171,12 @@ def refresh_package(pid: int, user: User = Depends(current_user), db: Session = 
         return PackageOut.of(p, with_events=True)
     last = aware(sh.last_polled_at)
     cool = config.settings.refresh_cooldown_seconds
-    if last and (datetime.now(timezone.utc) - last).total_seconds() < cool:
-        return PackageOut.of(p, with_events=True)
+    if last:
+        elapsed = (datetime.now(timezone.utc) - last).total_seconds()
+        if elapsed < cool:
+            rem = max(1, int(cool - elapsed + 0.999))
+            response.headers["X-Refresh-Cooldown"] = str(rem)
+            return PackageOut.of(p, with_events=True, refresh_skipped_seconds=rem)
     try:
         tracking.refresh_shipments(db, [sh])
     except Track17Error as e:

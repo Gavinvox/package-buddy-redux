@@ -292,6 +292,16 @@ Release asset names must stay stable so the matcher keeps working:
 | Android APK (arm64) | `packagebuddy-redux-arm64.apk` (or `packagebuddy-redux-arm64*.apk`) |
 | Linux desktop | `packagebuddy-redux_<version>_amd64.deb` |
 | Server tarball | `packagebuddy-server.tar.gz` |
+| Checksums | `SHA256SUMS.txt` (verified automatically by the in-app updater before installing) |
+
+## Password recovery
+
+- **In-app recovery code:** generate a one-time recovery code in **Settings -> Password recovery code**. If you ever forget your password, click **Forgot password? Use recovery code** on the login screen to reset it (the code is consumed on use and all existing sessions are revoked).
+- **Server CLI:** if you don't have a recovery code saved, run this on the Docker host:
+
+```sh
+docker exec -it packagebuddy python -m app.reset_password
+```
 
 v0.3.0 has no updater, so going from 0.3.0 to 0.4.0 is a one-time manual install; later updates can
 be done from inside the app.

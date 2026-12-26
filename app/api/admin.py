@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .. import runtime, tracking
 from ..db import get_db
-from ..models import Package, RegistrationLog, Shipment, User
+from ..models import ApiToken, Package, RegistrationLog, Shipment, User
 from ..security import hash_password
 from ..track17 import Track17Error
 from .auth import user_out
@@ -39,6 +39,7 @@ def patch_user(uid: int, body: UserPatch, admin: User = Depends(admin_user), db:
         raise HTTPException(404, "No such user")
     if body.password:
         u.password_hash = hash_password(body.password)
+        db.execute(delete(ApiToken).where(ApiToken.user_id == u.id))
     if body.is_admin is not None:
         if u.id == admin.id and not body.is_admin:
             raise HTTPException(400, "You cannot remove your own admin rights")

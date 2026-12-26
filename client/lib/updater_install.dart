@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -10,6 +11,43 @@ import 'version.dart';
 enum InstallResult { okRestart, openedInstaller, needInstallPermission, openedPage, failed }
 
 const _install = MethodChannel('packagebuddy/install');
+
+/// Parse a standard SHA256SUMS.txt file and return the expected hex digest for [fileName].
+String? parseSha256ForAsset(String sumsText, String fileName) {
+  for (final rawLine in sumsText.split(RegExp(r'\r?\n'))) {
+    final line = rawLine.trim();
+    if (line.isEmpty || line.startsWith('#')) continue;
+    final m = RegExp(r'^([0-9a-fA-F]{64})\s+\*?(.+)$').firstMatch(line);
+    if (m == null) continue;
+    final hash = m.group(1)!.toLowerCase();
+    final name = p.basename(m.group(2)!.trim());
+    if (name == fileName) return hash;
+  }
+  return null;
+}
+
+Future<void> _verifySha256(http.Client client, AppRelease release, String fileName, File file) async {
+  final sumsUrl = release.sha256Url;
+  if (sumsUrl == null || sumsUrl.isEmpty) {
+    throw Exception('SHA-256 verification failed: release is missing $kSha256AssetName.');
+  }
+  final r = await client.get(Uri.parse(sumsUrl), headers: {
+    'User-Agent': 'PackageBuddyRedux/$kClientVersion',
+  }).timeout(const Duration(seconds: 30));
+  if (r.statusCode != 200) {
+    throw Exception('SHA-256 verification failed: could not download $kSha256AssetName (HTTP ${r.statusCode}).');
+  }
+  final expected = parseSha256ForAsset(r.body, fileName);
+  if (expected == null) {
+    throw Exception('SHA-256 verification failed: $fileName not found in $kSha256AssetName.');
+  }
+  final bytes = await file.readAsBytes();
+  final actual = sha256.convert(bytes).toString().toLowerCase();
+  if (actual != expected) {
+    try { await file.delete(); } catch (_) {}
+    throw Exception('SHA-256 checksum mismatch for $fileName. Aborting install.');
+  }
+}
 
 Future<InstallResult> downloadAndInstall(AppRelease release, {required void Function(double? p) onProgress}) async {
   final url = Platform.isAndroid ? release.apkUrl : release.debUrl;
@@ -33,6 +71,8 @@ Future<InstallResult> downloadAndInstall(AppRelease release, {required void Func
     }
     await sink.close();
     onProgress(null);
+    // Verify SHA-256 checksum against SHA256SUMS.txt before launching OS installer.
+    await _verifySha256(client, release, name, file);
     if (Platform.isAndroid) return await _installApk(file.path);
     if (Platform.isLinux) return await _installDeb(file.path);
     return InstallResult.openedPage;

@@ -40,6 +40,55 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _recover() async {
+    if (app.serverUrl.isEmpty) {
+      setState(() => _error = 'Set the server address first.');
+      return;
+    }
+    final userCtrl = TextEditingController(text: _user.text.trim());
+    final codeCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Reset password'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('Enter your username and your one-time recovery code from Settings.'),
+            const SizedBox(height: 12),
+            TextField(controller: userCtrl, decoration: const InputDecoration(labelText: 'Username')),
+            const SizedBox(height: 10),
+            TextField(
+              controller: codeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'Recovery code', hintText: 'XXXX-XXXX-XXXX-XXXX'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'New password', helperText: 'At least 8 characters'),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Reset password')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await app.api.recoverPassword(userCtrl.text.trim(), codeCtrl.text.trim(), passCtrl.text);
+      if (!mounted) return;
+      _user.text = userCtrl.text.trim();
+      _pass.text = passCtrl.text;
+      toast(context, 'Password reset! You can now sign in.');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -109,7 +158,12 @@ class _LoginScreenState extends State<LoginScreen> {
                           ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5))
                           : const Text('Sign in', style: TextStyle(fontSize: 16)),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: _busy ? null : _recover,
+                      child: const Text('Forgot password? Use recovery code'),
+                    ),
+                    const SizedBox(height: 8),
                     Text('Ask the person who runs the server for an account.',
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 13, color: theme.colorScheme.onSurface.withValues(alpha: 0.6))),

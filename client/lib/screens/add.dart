@@ -2,15 +2,18 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/scanner.dart';
 import 'detail.dart' show outcomeText;
 
 class AddScreen extends StatefulWidget {
-  const AddScreen({super.key});
+  const AddScreen({super.key, this.initialNumber});
+  final String? initialNumber;
   @override
   State<AddScreen> createState() => _AddScreenState();
 }
@@ -24,6 +27,70 @@ class _AddScreenState extends State<AddScreen> {
   Carrier? _override;
   Timer? _debounce;
   bool _saving = false;
+  String? _clipboardSuggestion;
+
+  @override
+  void initState() {
+    super.initState();
+    final init = widget.initialNumber?.trim();
+    if (init != null && init.isNotEmpty) {
+      _number.text = _extractTrackingNumber(init);
+      _numberChanged(_number.text);
+    } else {
+      _checkClipboard();
+    }
+  }
+
+  /// Extract a plausible tracking number from shared/pasted text.
+  static String _extractTrackingNumber(String raw) {
+    final trimmed = raw.trim();
+    if (RegExp(r'^[A-Za-z0-9]{8,40}$').hasMatch(trimmed)) return trimmed;
+    final m = RegExp(r'\b([A-Z0-9]{10,34})\b').firstMatch(trimmed.toUpperCase());
+    return m?.group(1) ?? trimmed;
+  }
+
+  Future<void> _checkClipboard() async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final raw = data?.text?.trim() ?? '';
+      if (raw.isEmpty || raw.contains('://') || raw.contains('\n')) return;
+      final clean = raw.replaceAll(RegExp(r'\s+'), '');
+      if (RegExp(r'^[A-Za-z0-9]{8,40}$').hasMatch(clean) && RegExp(r'[0-9]').hasMatch(clean)) {
+        if (mounted && _number.text.isEmpty) {
+          setState(() => _clipboardSuggestion = clean);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text?.trim() ?? '';
+      if (text.isEmpty) {
+        if (mounted) toast(context, 'Clipboard is empty');
+        return;
+      }
+      final extracted = _extractTrackingNumber(text);
+      setState(() {
+        _number.text = extracted;
+        _clipboardSuggestion = null;
+      });
+      _numberChanged(extracted);
+    } catch (_) {}
+  }
+
+  Future<void> _scan() async {
+    final code = await scanBarcode(context);
+    if (code != null && code.isNotEmpty && mounted) {
+      final extracted = _extractTrackingNumber(code);
+      setState(() {
+        _number.text = extracted;
+        _clipboardSuggestion = null;
+      });
+      _numberChanged(extracted);
+    }
+  }
 
   @override
   void dispose() {
@@ -94,14 +161,53 @@ class _AddScreenState extends State<AddScreen> {
       body: Constrained(
         maxWidth: 640,
         child: ListView(padding: const EdgeInsets.all(16), children: [
+          if (_clipboardSuggestion != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Card(
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.content_paste),
+                  title: Text('Paste $_clipboardSuggestion?'),
+                  subtitle: const Text('Detected tracking number on clipboard'),
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    TextButton(
+                      onPressed: () {
+                        final v = _clipboardSuggestion!;
+                        setState(() {
+                          _number.text = v;
+                          _clipboardSuggestion = null;
+                        });
+                        _numberChanged(v);
+                      },
+                      child: const Text('Paste'),
+                    ),
+                    IconButton(
+                      tooltip: 'Dismiss',
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => setState(() => _clipboardSuggestion = null),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
           TextField(
             controller: _number,
-            autofocus: true,
+            autofocus: widget.initialNumber == null,
             onChanged: _numberChanged,
             onSubmitted: (_) => _save(),
             style: const TextStyle(fontSize: 20, letterSpacing: 0.5),
-            decoration: const InputDecoration(
-                labelText: 'Tracking number', prefixIcon: Icon(Icons.qr_code_2), hintText: 'e.g. 1Z999AA10123456784'),
+            decoration: InputDecoration(
+              labelText: 'Tracking number',
+              prefixIcon: const Icon(Icons.qr_code_2),
+              hintText: 'e.g. 1Z999AA10123456784',
+              suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
+                IconButton(tooltip: 'Paste', icon: const Icon(Icons.content_paste), onPressed: _pasteFromClipboard),
+                if (barcodeScannerSupported)
+                  IconButton(tooltip: 'Scan barcode or QR', icon: const Icon(Icons.qr_code_scanner), onPressed: _scan),
+              ]),
+            ),
           ),
           const SizedBox(height: 16),
           TextField(

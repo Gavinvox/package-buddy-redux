@@ -2,6 +2,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../desktop.dart';
 import '../notify.dart';
@@ -59,6 +60,14 @@ class SettingsScreen extends StatelessWidget {
               onTap: () => _changePassword(context),
             ),
             ListTile(
+              leading: const Icon(Icons.key_outlined),
+              title: const Text('Password recovery code'),
+              subtitle: Text(app.user?.hasRecoveryCode == true
+                  ? 'A one-time recovery code is set (tap to generate a new one)'
+                  : 'Generate a one-time code in case you forget your password'),
+              onTap: () => _generateRecoveryCode(context),
+            ),
+            ListTile(
               leading: const Icon(Icons.logout),
               title: const Text('Log out'),
               onTap: () async {
@@ -72,23 +81,14 @@ class SettingsScreen extends StatelessWidget {
             ListTile(
               leading: const Icon(Icons.download),
               title: const Text('Export my packages'),
-              subtitle: const Text('Download everything as a JSON file'),
+              subtitle: const Text('Download everything as a restorable JSON backup'),
               onTap: () => _export(context),
             ),
-            Theme(
-              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-              child: ExpansionTile(
-                leading: const Icon(Icons.tune),
-                title: const Text('Advanced'),
-                children: [
-                  ListTile(
-                    leading: const Icon(Icons.upload_file),
-                    title: const Text('Import from the old Package Buddy app'),
-                    subtitle: const Text('Only if you want to bring over an old list (.ab backup, XML or database)'),
-                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ImportScreen())),
-                  ),
-                ],
-              ),
+            ListTile(
+              leading: const Icon(Icons.upload_file),
+              title: const Text('Import / restore backup'),
+              subtitle: const Text('Restore a Package Buddy Redux JSON export, or import from the old app (.ab, XML, database)'),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ImportScreen())),
             ),
             const SectionHeader('About'),
             const ListTile(
@@ -109,6 +109,59 @@ class SettingsScreen extends StatelessWidget {
       final name = 'packagebuddy-export-${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}.json';
       final where = await saveBytes(name, bytes, 'application/json');
       if (where != null && context.mounted) toast(context, 'Saved $name to $where');
+    } catch (e) {
+      if (context.mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _generateRecoveryCode(BuildContext context) async {
+    final already = app.user?.hasRecoveryCode == true;
+    if (already) {
+      final ok = await confirm(
+        context,
+        'Replace recovery code?',
+        'Generating a new recovery code invalidates your previous code.',
+        ok: 'Generate new code',
+      );
+      if (!ok || !context.mounted) return;
+    }
+    try {
+      final code = await app.api.generateRecoveryCode();
+      await app.refreshUser();
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Your recovery code'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('Save this code somewhere safe. It is shown only once and can be used once to reset your password from the login screen.'),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Theme.of(c).colorScheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SelectableText(
+                code,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: 1.5),
+              ),
+            ),
+          ]),
+          actions: [
+            TextButton.icon(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: code));
+                toast(c, 'Recovery code copied');
+              },
+              icon: const Icon(Icons.copy, size: 18),
+              label: const Text('Copy'),
+            ),
+            FilledButton(onPressed: () => Navigator.pop(c), child: const Text('Done')),
+          ],
+        ),
+      );
     } catch (e) {
       if (context.mounted) showError(context, e);
     }

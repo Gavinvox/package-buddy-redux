@@ -19,6 +19,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("REFRESH_COOLDOWN_SECONDS", "0")
     monkeypatch.setenv("WEB_DIR", str(tmp_path / "no-web-build"))  # placeholder page unless a test adds one
     from app import config
+    from app.api import auth as auth_api
+    auth_api.reset_rate_limits()
     config.reload_settings()
     return tmp_path
 

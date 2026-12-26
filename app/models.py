@@ -31,6 +31,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     monthly_new_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)  # None = use global setting
+    recovery_code_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     tokens = relationship("ApiToken", back_populates="user", cascade="all, delete-orphan")

@@ -43,6 +43,8 @@ class Pkg {
   String get siteUrl => j['carrier_site_url'] as String;
   String get source => (j['source'] ?? '') as String;
   String? get lastChecked => j['last_checked_at'] as String?;
+  String? get lastError => j['last_error'] as String?;
+  int? get refreshSkippedSeconds => j['refresh_skipped_seconds'] as int?;
   String? get createdAt => j['created_at'] as String?;
   bool get delivered => state == 'delivered';
   bool get unsupported => state == 'carrier_unsupported';
@@ -80,4 +82,5 @@ class UserInfo {
   int? get monthlyLimit => j['monthly_new_limit'] as int?;
   int get newThisMonth => (j['new_numbers_this_month'] ?? 0) as int;
   int get packageCount => (j['package_count'] ?? 0) as int;
+  bool get hasRecoveryCode => (j['has_recovery_code'] ?? false) as bool;
 }

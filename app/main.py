@@ -5,7 +5,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
@@ -76,6 +76,36 @@ def create_app(start_poller: bool | None = None) -> FastAPI:
     app = FastAPI(title="Package Buddy Redux Server", version=__version__, description=DESCRIPTION,
                   lifespan=lifespan, docs_url="/docs", redoc_url="/redoc",
                   openapi_url="/api/v1/openapi.json")
+    _APP_CSP = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self'; "
+        "worker-src 'self' blob:; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'"
+    )
+    _DOCS_CSP = (
+        "default-src 'self' https://cdn.jsdelivr.net; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "img-src 'self' data: https://fastapi.tiangolo.com; "
+        "frame-ancestors 'none'"
+    )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        path = request.url.path
+        csp = _DOCS_CSP if path in ("/docs", "/redoc") or path.startswith("/docs/") else _APP_CSP
+        resp.headers.setdefault("Content-Security-Policy", csp)
+        return resp
+
     for r in (auth.router, packages.router, admin.router, misc.router):
         app.include_router(r, prefix="/api/v1")
 

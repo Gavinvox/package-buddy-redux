@@ -1,4 +1,6 @@
-// App-wide state: server URL, login token, theme. Saved with shared_preferences.
+// App-wide state: server URL, secure login token, offline cache, theme.
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,12 +8,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'models.dart';
 import 'notify.dart';
+import 'secure_token.dart';
+
+const _kCachedUser = 'cached_user';
+const _kCachedPkgPrefix = 'cached_pkgs_';
 
 class AppState extends ChangeNotifier {
   late SharedPreferences _prefs;
   late Api api;
   bool ready = false;
   UserInfo? user;
+  bool offline = false;
+  String? offlineError;
   ThemeMode themeMode = ThemeMode.dark; // dark by default
   String serverUrl = '';
 
@@ -37,18 +45,107 @@ class AppState extends ChangeNotifier {
       _ => ThemeMode.dark,
     };
     serverUrl = _prefs.getString('server_url') ?? (kIsWeb ? sameOrigin : '');
-    api = Api(baseUrl: serverUrl, token: _prefs.getString('token'));
+    final token = await readSavedToken(_prefs);
+    api = Api(baseUrl: serverUrl, token: token);
     if (api.token != null && serverUrl.isNotEmpty) {
-      try {
-        user = await api.me();
-      } on ApiException catch (e) {
-        if (e.unauthorized) await _clearToken();
-      } catch (_) {
-        // offline: keep the token, the login screen will offer to retry
-      }
+      await _loadSession();
     }
     ready = true;
     notifyListeners();
+  }
+
+  Future<bool> _loadSession() async {
+    try {
+      user = await api.me();
+      offline = false;
+      offlineError = null;
+      await _prefs.setString(_kCachedUser, jsonEncode(user!.j));
+      return true;
+    } on ApiException catch (e) {
+      if (e.unauthorized) {
+        await _clearToken();
+        return false;
+      }
+      // 5xx or non-auth server error: keep token and use cached profile if available.
+      offline = true;
+      offlineError = e.message;
+      user ??= _readCachedUser();
+      return false;
+    } catch (e) {
+      // Network/timeout error: keep token and show cached profile + offline banner.
+      offline = true;
+      offlineError = 'Could not reach server';
+      user ??= _readCachedUser();
+      return false;
+    }
+  }
+
+  UserInfo? _readCachedUser() {
+    final raw = _prefs.getString(_kCachedUser);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return UserInfo.fromJson(jsonDecode(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void markOffline([String? reason]) {
+    if (!offline || (reason != null && reason != offlineError)) {
+      offline = true;
+      offlineError = reason ?? 'Could not reach server';
+      notifyListeners();
+    }
+  }
+
+  void markOnline() {
+    if (offline) {
+      offline = false;
+      offlineError = null;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> retryConnection() async {
+    if (api.token == null || serverUrl.isEmpty) return false;
+    final ok = await _loadSession();
+    if (ok) packagesChanged();
+    notifyListeners();
+    return ok;
+  }
+
+  Future<void> refreshUser() async {
+    if (api.token == null) return;
+    try {
+      user = await api.me();
+      await _prefs.setString(_kCachedUser, jsonEncode(user!.j));
+      markOnline();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> cachePackages(String key, List<Pkg> items) async {
+    try {
+      await _prefs.setString('$_kCachedPkgPrefix$key', jsonEncode(items.map((p) => p.j).toList()));
+    } catch (_) {}
+  }
+
+  List<Pkg>? readCachedPackages(String key) {
+    final raw = _prefs.getString('$_kCachedPkgPrefix$key');
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final list = jsonDecode(raw) as List;
+      return list.map((e) => Pkg.fromJson(e)).toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _clearCache() async {
+    await _prefs.remove(_kCachedUser);
+    for (final k in _prefs.getKeys().where((k) => k.startsWith(_kCachedPkgPrefix)).toList()) {
+      await _prefs.remove(k);
+    }
   }
 
   Future<void> setTheme(ThemeMode m) async {
@@ -72,8 +169,11 @@ class AppState extends ChangeNotifier {
   Future<void> login(String username, String password) async {
     final device = kIsWeb ? 'Web browser' : 'Package Buddy Redux app (${defaultTargetPlatform.name})';
     final token = await api.login(username, password, device);
-    await _prefs.setString('token', token);
+    await writeSavedToken(_prefs, token);
     user = await api.me();
+    offline = false;
+    offlineError = null;
+    await _prefs.setString(_kCachedUser, jsonEncode(user!.j));
     await _prefs.remove(kNotifyCursor); // new session: start notifications from now
     if (notificationsSupported) {
       await afterLogin();
@@ -91,7 +191,10 @@ class AppState extends ChangeNotifier {
   Future<void> _clearToken() async {
     api.token = null;
     user = null;
-    await _prefs.remove('token');
+    offline = false;
+    offlineError = null;
+    await deleteSavedToken(_prefs);
+    await _clearCache();
   }
 
   /// Called when any request comes back 401 (token expired or revoked).

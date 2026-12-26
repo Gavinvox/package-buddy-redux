@@ -6,11 +6,11 @@ import logging
 import threading
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import carriers, config, runtime
-from .models import ChangeLog, Package, RegistrationLog, Shipment, User, utcnow
+from .models import ApiToken, ChangeLog, Package, RegistrationLog, Shipment, User, utcnow
 from .security import aware
 from .status import STATE_CODE, STATES, parse_iso, parse_track_info
 from .track17 import (ALREADY_REGISTERED, CARRIER_POLICY_BLOCKED, NOT_REGISTERED, Track17Client,
@@ -320,7 +320,7 @@ def stop_finished(db: Session) -> int:
 
 def auto_archive(db: Session) -> int:
     days = runtime.get(db, "auto_archive_days")
-    if days is None or days < 0:
+    if days is None or days <= 0:
         return 0
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     n = 0
@@ -333,8 +333,16 @@ def auto_archive(db: Session) -> int:
     return n
 
 
+# 17TRACK temporary/transient registration rejection codes (e.g. carrier lookup timeout,
+# temporary rate limit, or server-side hiccup) that should retry periodically.
+TRANSIENT_REGISTER_CODES = {-18019911, -18019903, -18019909, -18019910}
+# Permanent format/syntax rejection codes that should not be retried automatically.
+PERMANENT_REGISTER_CODES = {-18019904, -18019905, -18019906}
+
+
 def _needs_registration(db: Session) -> list[Shipment]:
     retry = timedelta(hours=config.settings.retry_unsupported_hours)
+    transient_retry = timedelta(hours=2)
     now = datetime.now(timezone.utc)
     out = []
     for sh in db.scalars(select(Shipment).where(Shipment.registered.is_(False))).all():
@@ -343,11 +351,33 @@ def _needs_registration(db: Session) -> list[Shipment]:
         last = aware(sh.last_register_attempt_at)
         if last is None:
             out.append(sh)
-        elif sh.state == "carrier_unsupported" and now - last >= retry:
-            out.append(sh)
         elif sh.register_error is None and now - last >= timedelta(minutes=30):
             out.append(sh)  # earlier network error or removed on 17TRACK side
+        elif sh.register_error_code in TRANSIENT_REGISTER_CODES and now - last >= transient_retry:
+            out.append(sh)  # temporary 17TRACK rejection: retry with backoff
+        elif sh.state == "carrier_unsupported" and now - last >= retry:
+            out.append(sh)
+        elif (sh.register_error_code is not None
+              and sh.register_error_code not in PERMANENT_REGISTER_CODES
+              and sh.register_error_code != CARRIER_POLICY_BLOCKED
+              and now - last >= retry):
+            out.append(sh)
     return out
+
+
+def cleanup_maintenance(db: Session, change_log_days: int = 90) -> dict:
+    """Prune expired session/API tokens and very old change_log rows."""
+    now = utcnow()
+    tok_res = db.execute(
+        delete(ApiToken).where(ApiToken.expires_at.is_not(None), ApiToken.expires_at < now),
+        execution_options={"synchronize_session": False},
+    )
+    cutoff = now - timedelta(days=change_log_days)
+    log_res = db.execute(
+        delete(ChangeLog).where(ChangeLog.created_at < cutoff),
+        execution_options={"synchronize_session": False},
+    )
+    return {"expired_tokens_deleted": tok_res.rowcount or 0, "old_changes_deleted": log_res.rowcount or 0}
 
 
 def _needs_refresh(db: Session) -> list[Shipment]:
@@ -405,6 +435,8 @@ def poll_once(db: Session) -> dict:
             result["auto_archived"] = auto_archive(db)
             db.flush()
             result["stopped"] = stop_finished(db)
+            db.flush()
+            result["maintenance"] = cleanup_maintenance(db)
             last_poll["error"] = None
         except Exception as e:  # noqa: BLE001
             log.exception("poll failed")

@@ -99,7 +99,7 @@ async def import_adb(file: UploadFile = File(...), track_active: bool = False, d
 
 
 @router.post("/import", tags=["import/export"],
-             summary="Import any old-app file: backup XML, packagebuddy_db, or adb backup (.ab); detected automatically")
+             summary="Import a Package Buddy Redux JSON export or any old-app backup (XML, packagebuddy_db, .ab); detected automatically")
 async def import_any(file: UploadFile = File(...), track_active: bool = False, dry_run: bool = False,
                      user: User = Depends(current_user), db: Session = Depends(get_db)):
     try:
@@ -108,9 +108,9 @@ async def import_any(file: UploadFile = File(...), track_active: bool = False, d
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Could not read that file: {e}") from e
-    source = {"ab": "import_adb", "sqlite": "import_db", "xml": "import_xml"}[kind]
+    source = {"ab": "import_adb", "sqlite": "import_db", "xml": "import_xml", "json": "import_json"}[kind]
     rep = _report(importer.import_items(db, user, items, source, track_active, dry_run))
-    rep["file_type"] = {"ab": "Android backup (.ab)", "sqlite": "Package Buddy database", "xml": "Backup XML"}[kind]
+    rep["file_type"] = {"ab": "Android backup (.ab)", "sqlite": "Package Buddy database", "xml": "Backup XML", "json": "Package Buddy Redux JSON backup"}[kind]
     return rep
 
 

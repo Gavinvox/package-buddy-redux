@@ -37,6 +37,18 @@ class LegacyItem:
     archived: bool = False
     details: str = ""
     last_update_ms: int | None = None
+    # Native Package Buddy Redux JSON export fields
+    is_redux: bool = False
+    carrier_code: int | None = None
+    carrier_name: str | None = None
+    state: str | None = None
+    eta: str | None = None
+    last_location: str | None = None
+    last_event_time: str | None = None
+    delivered_at: str | None = None
+    days_in_transit: int | None = None
+    events: list[dict] | None = None
+    note: str | None = None
 
 
 @dataclass
@@ -153,8 +165,55 @@ def parse_android_backup(data: bytes) -> list[LegacyItem]:
     return parse_sqlite(db, extra)
 
 
+def parse_redux_json(data: bytes) -> list[LegacyItem]:
+    """Read a Package Buddy Redux JSON export produced by GET /api/v1/export."""
+    try:
+        doc = json.loads(data.decode("utf-8-sig"))
+    except Exception as e:  # noqa: BLE001
+        raise BackupError(f"Could not parse JSON file: {e}") from e
+    if not isinstance(doc, dict) or doc.get("format") != "packagebuddy-server-export":
+        raise BackupError("This JSON file is not a Package Buddy Redux export.")
+    pkgs = doc.get("packages")
+    if not isinstance(pkgs, list):
+        raise BackupError("Invalid Package Buddy Redux export: missing 'packages' list.")
+    items: list[LegacyItem] = []
+    for p in pkgs:
+        if not isinstance(p, dict):
+            continue
+        num = str(p.get("tracking_number") or "").strip()
+        if not num:
+            continue
+        cc = p.get("carrier_code")
+        code = int(cc) if isinstance(cc, int) else None
+        raw_events = p.get("events")
+        events = [e for e in raw_events if isinstance(e, dict)] if isinstance(raw_events, list) else []
+        state = str(p.get("state") or "pending")
+        if state not in STATE_CODE:
+            state = "pending"
+        items.append(LegacyItem(
+            number=num,
+            description=str(p.get("description") or ""),
+            status=str(p.get("status_text") or ""),
+            status_code=_int(p.get("status_code"), STATE_CODE.get(state, 0)),
+            receiving=str(p.get("direction") or "receiving") != "sending",
+            archived=bool(p.get("archived", False)),
+            is_redux=True,
+            carrier_code=code,
+            carrier_name=str(p.get("carrier_name")) if p.get("carrier_name") else None,
+            state=state,
+            eta=str(p.get("eta")) if p.get("eta") else None,
+            last_location=str(p.get("last_location")) if p.get("last_location") else None,
+            last_event_time=str(p.get("last_event_time")) if p.get("last_event_time") else None,
+            delivered_at=str(p.get("delivered_at")) if p.get("delivered_at") else None,
+            days_in_transit=p.get("days_in_transit") if isinstance(p.get("days_in_transit"), int) else None,
+            events=events,
+            note=str(p.get("note")) if p.get("note") else None,
+        ))
+    return items
+
+
 def sniff(data: bytes) -> str:
-    """'ab', 'sqlite', 'xml' or 'unknown' from the first bytes of an upload."""
+    """'ab', 'sqlite', 'xml', 'json' or 'unknown' from the first bytes of an upload."""
     if data.startswith(b"ANDROID BACKUP\n"):
         return "ab"
     if data.startswith(b"SQLite format 3\x00"):
@@ -162,6 +221,8 @@ def sniff(data: bytes) -> str:
     head = data[:512].lstrip(b"\xef\xbb\xbf \t\r\n")
     if head.startswith(b"<"):
         return "xml"
+    if head.startswith(b"{"):
+        return "json"
     return "unknown"
 
 
@@ -173,8 +234,10 @@ def parse_any(data: bytes) -> tuple[str, list[LegacyItem]]:
         return kind, parse_sqlite(data)
     if kind == "xml":
         return kind, parse_xml(data)
-    raise BackupError("Unrecognised file. Use the old app's backup XML (tracking_list_bkp.xml), its "
-                      "packagebuddy_db database, or an adb backup (.ab) file.")
+    if kind == "json":
+        return kind, parse_redux_json(data)
+    raise BackupError("Unrecognised file. Use a Package Buddy Redux JSON export, the old app's backup XML "
+                      "(tracking_list_bkp.xml), its packagebuddy_db database, or an adb backup (.ab) file.")
 
 
 def parse_sqlite(data: bytes, extra: dict[str, bytes] | None = None) -> list[LegacyItem]:
@@ -269,22 +332,37 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
             rep.skipped_duplicates += 1
             continue
         existing.add(number)
-        code = carriers.legacy_to_17track(
-            it.legacy_carrier, it.legacy_index if it.legacy_index is not None and it.legacy_index >= 0 else None)
-        if code is None:
-            code = carriers.detect(number)
-            if code is None and it.legacy_carrier:
-                rep.unmapped_carriers.append(f"{number}: {it.legacy_carrier}")
-        state, text, loc, when = _legacy_state(it)
-        pkg = Package(user_id=user.id, tracking_number=number, carrier_code=code,
-                      carrier_name=carriers.carrier_name(code), description=it.description[:500],
-                      direction="receiving" if it.receiving else "sending", archived=it.archived,
-                      archived_at=utcnow() if it.archived else None, tracking_mode="not_tracked",
-                      source=source, state=state, status_text=text, status_code=STATE_CODE.get(state, 0),
-                      last_location=loc, last_event_time=when,
-                      delivered_at=when if state == "delivered" else None,
-                      events_json=json.dumps(_legacy_events(it.details)),
-                      note="Imported from the old Package Buddy app.")
+        if it.is_redux:
+            code = it.carrier_code or carriers.detect(number)
+            state = it.state or "pending"
+            pkg = Package(user_id=user.id, tracking_number=number, carrier_code=code,
+                          carrier_name=it.carrier_name or carriers.carrier_name(code),
+                          description=it.description[:500],
+                          direction="receiving" if it.receiving else "sending", archived=it.archived,
+                          archived_at=utcnow() if it.archived else None, tracking_mode="not_tracked",
+                          source=source, state=state, status_text=it.status or None,
+                          status_code=STATE_CODE.get(state, 0), eta=it.eta,
+                          last_location=it.last_location, last_event_time=it.last_event_time,
+                          delivered_at=it.delivered_at, days_in_transit=it.days_in_transit,
+                          events_json=json.dumps(it.events or []),
+                          note=it.note or "Restored from Package Buddy Redux backup.")
+        else:
+            code = carriers.legacy_to_17track(
+                it.legacy_carrier, it.legacy_index if it.legacy_index is not None and it.legacy_index >= 0 else None)
+            if code is None:
+                code = carriers.detect(number)
+                if code is None and it.legacy_carrier:
+                    rep.unmapped_carriers.append(f"{number}: {it.legacy_carrier}")
+            state, text, loc, when = _legacy_state(it)
+            pkg = Package(user_id=user.id, tracking_number=number, carrier_code=code,
+                          carrier_name=carriers.carrier_name(code), description=it.description[:500],
+                          direction="receiving" if it.receiving else "sending", archived=it.archived,
+                          archived_at=utcnow() if it.archived else None, tracking_mode="not_tracked",
+                          source=source, state=state, status_text=text, status_code=STATE_CODE.get(state, 0),
+                          last_location=loc, last_event_time=when,
+                          delivered_at=when if state == "delivered" else None,
+                          events_json=json.dumps(_legacy_events(it.details)),
+                          note="Imported from the old Package Buddy app.")
         if it.last_update_ms:
             pkg.updated_at = datetime.fromtimestamp(it.last_update_ms / 1000, tz=timezone.utc)
         rep.imported += 1

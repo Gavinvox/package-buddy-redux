@@ -7,6 +7,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/package_row.dart';
+import 'add.dart' show CarrierPicker;
 
 class DetailScreen extends StatelessWidget {
   const DetailScreen({super.key, required this.packageId});
@@ -64,6 +65,10 @@ class _DetailViewState extends State<DetailView> {
         final p = await app.api.refreshPackage(_p!.id);
         setState(() => _p = p);
         app.packagesChanged();
+        final wait = p.refreshSkippedSeconds;
+        if (mounted && wait != null && wait > 0) {
+          toast(context, 'Checked just now — try again in ${wait}s');
+        }
       });
 
   Future<void> _archive(bool archived) => _run(() async {
@@ -106,12 +111,14 @@ class _DetailViewState extends State<DetailView> {
     final p = _p!;
     final ctrl = TextEditingController(text: p.description);
     var dir = p.direction;
+    final canEditCarrier = p.mode != 'tracked' || p.lastChecked == null || p.unsupported || p.state == 'pending';
+    Carrier? chosenCarrier;
     final r = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, set) => AlertDialog(
           title: const Text('Edit package'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(labelText: 'Description')),
             const SizedBox(height: 16),
             SegmentedButton<String>(
@@ -122,6 +129,17 @@ class _DetailViewState extends State<DetailView> {
               selected: {dir},
               onSelectionChanged: (s) => set(() => dir = s.first),
             ),
+            if (canEditCarrier) ...[
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await showDialog<Carrier>(context: c, builder: (_) => const CarrierPicker());
+                  if (picked != null) set(() => chosenCarrier = picked);
+                },
+                icon: const Icon(Icons.local_shipping_outlined),
+                label: Text('Carrier: ${chosenCarrier?.name ?? p.carrierName}'),
+              ),
+            ],
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
@@ -132,7 +150,9 @@ class _DetailViewState extends State<DetailView> {
     );
     if (r != true) return;
     await _run(() async {
-      final np = await app.api.updatePackage(p.id, {'description': ctrl.text.trim(), 'direction': dir});
+      final body = <String, dynamic>{'description': ctrl.text.trim(), 'direction': dir};
+      if (chosenCarrier != null) body['carrier'] = chosenCarrier!.code;
+      final np = await app.api.updatePackage(p.id, body);
       setState(() => _p = np);
       app.packagesChanged();
     });
@@ -157,6 +177,7 @@ class _DetailViewState extends State<DetailView> {
           CarrierBand(pkg: p, height: 40, big: true),
           _headerNumber(p),
           if (p.unsupported || p.carrierLimited || (p.note ?? '').isNotEmpty) _noteCard(p),
+          if ((p.lastError ?? '').isNotEmpty && p.lastError != p.note) _errorCard(p),
           _actions(p),
           LayoutBuilder(builder: (context, c) => _summary(p, c.maxWidth >= 640)),
           _Timeline(pkg: p),
@@ -190,6 +211,29 @@ class _DetailViewState extends State<DetailView> {
               toast(context, 'Tracking number copied');
             }),
       ]),
+    );
+  }
+
+  Widget _errorCard(Pkg p) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      color: theme.colorScheme.errorContainer.withValues(alpha: 0.35),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(Icons.warning_amber_rounded, color: theme.colorScheme.error, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Last 17TRACK check reported an error',
+                  style: TextStyle(fontWeight: FontWeight.w600, color: theme.colorScheme.error)),
+              const SizedBox(height: 2),
+              Text(p.lastError!, style: theme.textTheme.bodySmall),
+            ]),
+          ),
+        ]),
+      ),
     );
   }
 

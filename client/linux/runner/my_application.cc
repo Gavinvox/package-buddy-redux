@@ -36,13 +36,20 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   if (self->window != nullptr) {
+    self->start_minimized = FALSE;
     gtk_widget_show(GTK_WIDGET(self->window));
+    gtk_window_deiconify(self->window);
     gtk_window_present(self->window);
     return;
   }
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   self->window = window;
+  g_signal_connect(window, "destroy",
+                   G_CALLBACK(+[](GtkWidget*, gpointer user_data) {
+                     MY_APPLICATION(user_data)->window = nullptr;
+                   }),
+                   self);
   self->start_minimized = argv_has_flag(self->dart_entrypoint_arguments, "--minimized");
 
   // Use a header bar when running in GNOME as this is the common style used
@@ -110,6 +117,16 @@ static gboolean my_application_local_command_line(GApplication* application,
   if (!g_application_register(application, nullptr, &error)) {
     g_warning("Failed to register: %s", error->message);
     *exit_status = 1;
+    return TRUE;
+  }
+
+  if (g_application_get_is_remote(application)) {
+    // Another instance is already running (e.g. in the tray).
+    // Raise its window unless this invocation was an autostart --minimized launch.
+    if (!argv_has_flag(self->dart_entrypoint_arguments, "--minimized")) {
+      g_application_activate(application);
+    }
+    *exit_status = 0;
     return TRUE;
   }
 

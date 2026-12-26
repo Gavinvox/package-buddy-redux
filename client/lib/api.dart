@@ -94,9 +94,27 @@ class Api {
   Future<void> changePassword(String current, String next) =>
       post('/me/password', {'current_password': current, 'new_password': next});
 
+  Future<String> generateRecoveryCode() async {
+    final j = await post('/me/recovery-code');
+    return j['recovery_code'] as String;
+  }
+
+  Future<void> recoverPassword(String username, String recoveryCode, String newPassword) =>
+      post('/auth/recover', {
+        'username': username,
+        'recovery_code': recoveryCode,
+        'new_password': newPassword,
+      });
+
   // ---- packages
-  Future<List<Pkg>> packages({required String view, String? direction}) async {
-    final j = await get('/packages', {'view': view, 'direction': direction});
+  Future<List<Pkg>> packages({required String view, String? direction, String? q, String? state, String? sort}) async {
+    final j = await get('/packages', {
+      'view': view,
+      'direction': direction,
+      'q': q,
+      'state': state,
+      'sort': sort,
+    });
     return (j as List).map((e) => Pkg.fromJson(e)).toList();
   }
 

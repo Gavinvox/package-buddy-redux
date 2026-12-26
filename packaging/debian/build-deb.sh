@@ -14,6 +14,14 @@ command -v python3 >/dev/null && python3 -c 'import PIL' 2>/dev/null || { echo "
 R="$(mktemp -d)"; trap 'rm -rf "$R"' EXIT
 mkdir -p "$R/DEBIAN" "$R/opt/packagebuddy-redux" "$R/usr/bin" "$R/usr/share/applications" "$OUT"
 cp -a "$BUNDLE/." "$R/opt/packagebuddy-redux/"
+# Bundle libjsoncpp if flutter_secure_storage_linux links against it, so the .deb works
+# across Ubuntu 22.04/24.04, Linux Mint, and Debian 12/13 without SONAME conflicts.
+if [ -f "$R/opt/packagebuddy-redux/lib/libflutter_secure_storage_linux_plugin.so" ]; then
+  JSONCPP="$(ldd "$R/opt/packagebuddy-redux/lib/libflutter_secure_storage_linux_plugin.so" 2>/dev/null | awk '/libjsoncpp\.so\./ {print $3; exit}')"
+  if [ -n "$JSONCPP" ] && [ -f "$JSONCPP" ]; then
+    cp -L "$JSONCPP" "$R/opt/packagebuddy-redux/lib/$(basename "$JSONCPP")"
+  fi
+fi
 ln -s /opt/packagebuddy-redux/packagebuddy "$R/usr/bin/packagebuddy-redux"
 for s in 32 48 64 128 256 512; do
   d="$R/usr/share/icons/hicolor/${s}x${s}/apps"; mkdir -p "$d"
@@ -48,7 +56,7 @@ Architecture: amd64
 Installed-Size: $SIZE
 Maintainer: Gavinvox <noreply@users.noreply.github.com>
 Homepage: https://github.com/Gavinvox/package-buddy-redux
-Depends: libgtk-3-0, libglib2.0-0, libc6 (>= 2.34), libstdc++6, libblkid1, liblzma5, libayatana-appindicator3-1, libnotify4
+Depends: libgtk-3-0, libglib2.0-0, libc6 (>= 2.34), libstdc++6, libblkid1, liblzma5, libayatana-appindicator3-1, libnotify4, libsecret-1-0
 Recommends: zenity, pkexec
 Description: Package Buddy Redux desktop client
  Desktop app for a self-hosted Package Buddy Redux server. Syncs with your

@@ -65,8 +65,8 @@ const List<(String, Band)> _byName = [
 ];
 
 const _palette = [
-  Color(0xFF00695C), Color(0xFF5D4037), Color(0xFF283593), Color(0xFF6A1B9A),
-  Color(0xFF2E7D32), Color(0xFFAD1457), Color(0xFF37474F), Color(0xFF4E342E),
+  Color(0xFF1565C0), Color(0xFF5D4037), Color(0xFF283593), Color(0xFF6A1B9A),
+  Color(0xFF8D6E00), Color(0xFFAD1457), Color(0xFF37474F), Color(0xFF455A64),
 ];
 
 Band carrierBand(int? code, String? name) {

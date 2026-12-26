@@ -35,10 +35,30 @@ class CarrierBand extends StatelessWidget {
 }
 
 class PackageRow extends StatelessWidget {
-  const PackageRow({super.key, required this.pkg, required this.onTap, this.selected = false});
+  const PackageRow({
+    super.key,
+    required this.pkg,
+    required this.onTap,
+    this.onLongPress,
+    this.selected = false,
+    this.multiSelectMode = false,
+    this.multiSelected = false,
+  });
   final Pkg pkg;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool selected;
+  final bool multiSelectMode;
+  final bool multiSelected;
+
+  bool get _isStale {
+    if (pkg.archived || pkg.delivered || pkg.mode != 'tracked') return false;
+    final lc = pkg.lastChecked;
+    if (lc == null || lc.isEmpty) return false;
+    final dt = DateTime.tryParse(lc);
+    if (dt == null) return false;
+    return DateTime.now().toUtc().difference(dt.toUtc()).inHours >= 24;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -46,7 +66,7 @@ class PackageRow extends StatelessWidget {
     final b = theme.brightness;
     final dark = b == Brightness.dark;
     final muted = dark ? const Color(0xFFA9B1BD) : const Color(0xFF5F5F5F);
-    final bg = selected
+    final bg = (selected || multiSelected)
         ? (dark ? const Color(0xFF1C2D47) : const Color(0xFFD5E4F7))
         : theme.colorScheme.surfaceContainer;
 
@@ -65,16 +85,27 @@ class PackageRow extends StatelessWidget {
     ].join(' - ');
     var status = _statusLine();
     if (status.trim().toLowerCase() == line2.trim().toLowerCase()) status = '';
+    final hasError = (pkg.lastError ?? '').isNotEmpty;
+    final stale = _isStale;
 
     return Material(
       color: bg,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           CarrierBand(pkg: pkg),
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 6, 8, 8),
             child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+              if (multiSelectMode)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Icon(
+                    multiSelected ? Icons.check_box : Icons.check_box_outline_blank,
+                    color: multiSelected ? theme.colorScheme.primary : muted,
+                  ),
+                ),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(title,
@@ -98,6 +129,26 @@ class PackageRow extends StatelessWidget {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontWeight: FontWeight.w400, fontSize: 15, color: stateColor(pkg.state, b))),
+                  if (hasError || stale)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Row(children: [
+                        Icon(
+                          hasError ? Icons.error_outline : Icons.schedule,
+                          size: 14,
+                          color: hasError ? theme.colorScheme.error : muted,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            hasError ? pkg.lastError! : 'Last checked ${fmtWhen(pkg.lastChecked)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: hasError ? theme.colorScheme.error : muted),
+                          ),
+                        ),
+                      ]),
+                    ),
                 ]),
               ),
               const SizedBox(width: 8),

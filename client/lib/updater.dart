@@ -14,6 +14,19 @@ import 'widgets/common.dart';
 const kUpdateCheckEnabled = 'update_check_enabled';
 const kSkippedVersion = 'update_skipped_version';
 const kLastUpdateCheck = 'update_last_check_ms';
+Timer? _desktopUpdateTimer;
+
+/// On Linux desktop, check GitHub daily while the app stays running in the tray.
+void startDesktopUpdateTimer(BuildContext? Function() getContext) {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.linux) return;
+  _desktopUpdateTimer?.cancel();
+  _desktopUpdateTimer = Timer.periodic(const Duration(hours: 24), (_) {
+    final ctx = getContext();
+    if (ctx != null && ctx.mounted) {
+      maybeCheckForAppUpdates(ctx);
+    }
+  });
+}
 
 bool get updatesSupported => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.linux);
 
@@ -56,7 +69,7 @@ Future<AppRelease?> fetchLatestRelease() async {
   final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
   final tag = '${j['tag_name'] ?? j['name'] ?? ''}';
   final version = tag.startsWith('v') || tag.startsWith('V') ? tag.substring(1) : tag;
-  String? apkUrl, apkName, debUrl, debName;
+  String? apkUrl, apkName, debUrl, debName, sha256Url;
   for (final a in (j['assets'] as List? ?? const [])) {
     if (a is! Map) continue;
     final name = '${a['name'] ?? ''}';
@@ -70,6 +83,9 @@ Future<AppRelease?> fetchLatestRelease() async {
       debUrl = url;
       debName = name;
     }
+    if (name == kSha256AssetName) {
+      sha256Url = url;
+    }
   }
   return AppRelease(
     version: version,
@@ -79,6 +95,7 @@ Future<AppRelease?> fetchLatestRelease() async {
     apkName: apkName,
     debUrl: debUrl,
     debName: debName,
+    sha256Url: sha256Url,
   );
 }
 
@@ -105,8 +122,12 @@ Future<void> maybeCheckForAppUpdates(BuildContext context, {bool force = false})
   }
   try {
     final latest = await fetchLatestRelease();
+    if (latest == null) {
+      if (force && context.mounted) toast(context, 'Could not check for updates.');
+      return;
+    }
     await prefs.setInt(kLastUpdateCheck, DateTime.now().millisecondsSinceEpoch);
-    if (latest == null || !isNewerVersion(latest.version, kClientVersion)) {
+    if (!isNewerVersion(latest.version, kClientVersion)) {
       if (force && context.mounted) toast(context, 'You are up to date (v$kClientVersion).');
       return;
     }
@@ -201,10 +222,11 @@ Future<void> installAndPrompt(BuildContext context, AppRelease release) async {
         await openUrl(context, release.htmlUrl);
       }
     }
-  } catch (_) {
+  } catch (e) {
     if (context.mounted && !closed) {
       Navigator.of(context, rootNavigator: true).pop();
-      if (await confirm(context, 'Could not download the update', 'Open the release page instead?', ok: 'Open page', cancel: 'Cancel') &&
+      final msg = e.toString().contains('SHA-256') ? '$e\n\nOpen the release page instead?' : 'Open the release page instead?';
+      if (await confirm(context, 'Could not install the update', msg, ok: 'Open page', cancel: 'Cancel') &&
           context.mounted) {
         await openUrl(context, release.htmlUrl);
       }

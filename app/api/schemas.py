@@ -49,6 +49,7 @@ class UserOut(BaseModel):
     created_at: datetime
     new_numbers_this_month: int = 0
     package_count: int = 0
+    has_recovery_code: bool = False
 
 
 class UserCreate(BaseModel):
@@ -72,6 +73,16 @@ class UserPatch(BaseModel):
 
 class PasswordChange(BaseModel):
     current_password: str
+    new_password: str = Field(..., min_length=8, max_length=200)
+
+
+class RecoveryCodeOut(BaseModel):
+    recovery_code: str = Field(description="Shown only once. Store it somewhere safe.")
+
+
+class RecoverPasswordIn(BaseModel):
+    username: str
+    recovery_code: str = Field(..., min_length=6, max_length=64)
     new_password: str = Field(..., min_length=8, max_length=200)
 
 
@@ -126,10 +137,12 @@ class PackageOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     last_checked_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+    refresh_skipped_seconds: Optional[int] = None
     events: Optional[list[EventOut]] = None
 
     @classmethod
-    def of(cls, p: Package, with_events: bool = False) -> "PackageOut":
+    def of(cls, p: Package, with_events: bool = False, refresh_skipped_seconds: Optional[int] = None) -> "PackageOut":
         evs = json.loads(p.events_json or "[]")
         code = p.carrier_code or carriers.detect(p.tracking_number, strong_only=False)
         return cls(
@@ -143,6 +156,8 @@ class PackageOut(BaseModel):
             carrier_site_url=carriers.site_url(code, p.tracking_number), source=p.source,
             created_at=p.created_at, updated_at=p.updated_at,
             last_checked_at=p.shipment.last_polled_at if p.shipment else None,
+            last_error=p.shipment.last_error if p.shipment else None,
+            refresh_skipped_seconds=refresh_skipped_seconds,
             events=[EventOut(**e) for e in evs] if with_events else None,
         )
 
