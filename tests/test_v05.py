@@ -131,7 +131,7 @@ def test_recovery_code_and_cli_reset(client, admin_h, make_user):
     assert client.get("/api/v1/me", headers=bob_h).json()["has_recovery_code"] is False
 
     # Generate recovery code
-    r = client.post("/api/v1/me/recovery-code", headers=bob_h)
+    r = client.post("/api/v1/me/recovery-code", json={"current_password": "bob-pass-123"}, headers=bob_h)
     assert r.status_code == 200
     code = r.json()["recovery_code"]
     assert len(code.replace("-", "")) == 16
@@ -409,6 +409,6 @@ def test_sqlite_v041_to_v050_migration(tmp_path, monkeypatch, fake):
         h = login(c, "legacyuser", "legacy-pass-123")
         pkgs = c.get("/api/v1/packages", headers=h).json()
         assert len(pkgs) == 1 and pkgs[0]["tracking_number"] == "MIGRATE12345"
-        rc = c.post("/api/v1/me/recovery-code", headers=h)
+        rc = c.post("/api/v1/me/recovery-code", json={"current_password": "legacy-pass-123"}, headers=h)
         assert rc.status_code == 200 and len(rc.json()["recovery_code"]) == 19
     tracking.set_client(None)

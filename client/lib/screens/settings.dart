@@ -116,17 +116,42 @@ class SettingsScreen extends StatelessWidget {
 
   Future<void> _generateRecoveryCode(BuildContext context) async {
     final already = app.user?.hasRecoveryCode == true;
-    if (already) {
-      final ok = await confirm(
-        context,
-        'Replace recovery code?',
-        'Generating a new recovery code invalidates your previous code.',
-        ok: 'Generate new code',
-      );
-      if (!ok || !context.mounted) return;
-    }
+    final pwCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(already ? 'Replace recovery code?' : 'Generate recovery code'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(
+            already
+                ? 'Enter your current password to generate a new one-time recovery code. This invalidates your previous code.'
+                : 'Enter your current password to generate a one-time recovery code.',
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Note: using a recovery code to reset your password later will sign out all existing sessions and revoke all API tokens.',
+            style: TextStyle(fontSize: 12.5, color: Theme.of(c).colorScheme.onSurface.withValues(alpha: 0.7)),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: pwCtrl,
+            obscureText: true,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Current password'),
+            onSubmitted: (_) => Navigator.pop(c, true),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(already ? 'Generate new code' : 'Generate')),
+        ],
+      ),
+    );
+    final currentPassword = pwCtrl.text;
+    pwCtrl.dispose();
+    if (ok != true || currentPassword.isEmpty || !context.mounted) return;
     try {
-      final code = await app.api.generateRecoveryCode();
+      final code = await app.api.generateRecoveryCode(currentPassword);
       await app.refreshUser();
       if (!context.mounted) return;
       await showDialog<void>(
@@ -134,7 +159,7 @@ class SettingsScreen extends StatelessWidget {
         builder: (c) => AlertDialog(
           title: const Text('Your recovery code'),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Text('Save this code somewhere safe. It is shown only once and can be used once to reset your password from the login screen.'),
+            const Text('Save this code somewhere safe. It is shown only once and can be used once to reset your password from the login screen. Recovering your password revokes all existing sessions and API tokens.'),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(14),

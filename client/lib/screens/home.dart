@@ -1,10 +1,13 @@
 // Main screen: three swipeable tabs; on wide screens the details open on the right.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api.dart';
+import '../desktop.dart';
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
@@ -24,10 +27,109 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateMixin {
   int? _selected; // selected package (wide layout)
   bool _refreshing = false;
   bool _retrying = false;
+  late final TabController _tabs;
+  final List<GlobalKey<_PackageListState>> _listKeys = [
+    GlobalKey<_PackageListState>(),
+    GlobalKey<_PackageListState>(),
+    GlobalKey<_PackageListState>(),
+  ];
+  int _recvActive = 0;
+  int _recvOut = 0;
+  int _sendActive = 0;
+  int _sendOut = 0;
+
+  bool get _shortcutsSupported =>
+      kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.linux ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.windows;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabs = TabController(length: 3, vsync: this, initialIndex: widget.initialTab);
+    if (_shortcutsSupported) {
+      HardwareKeyboard.instance.addHandler(_onKeyEvent);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_shortcutsSupported) {
+      HardwareKeyboard.instance.removeHandler(_onKeyEvent);
+    }
+    _tabs.dispose();
+    super.dispose();
+  }
+
+  bool _isEditingText() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return true;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  bool _onKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+    final key = event.logicalKey;
+    final ctrlOrMeta = HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+    final alt = HardwareKeyboard.instance.isAltPressed;
+
+    // Ctrl+K / Cmd+K always focuses search on the active tab.
+    if (ctrlOrMeta && !alt && key == LogicalKeyboardKey.keyK) {
+      _listKeys[_tabs.index].currentState?.focusSearch();
+      return true;
+    }
+    // Esc clears active selection / filters / search focus.
+    if (key == LogicalKeyboardKey.escape) {
+      final handled = _listKeys[_tabs.index].currentState?.handleEscape() ?? false;
+      if (handled) return true;
+      if (_selected != null) {
+        setState(() => _selected = null);
+        return true;
+      }
+      return false;
+    }
+    if (ctrlOrMeta || alt || _isEditingText()) return false;
+    if (key == LogicalKeyboardKey.slash) {
+      _listKeys[_tabs.index].currentState?.focusSearch();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyN) {
+      _add();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyR) {
+      if (!_refreshing) _refreshAll();
+      return true;
+    }
+    return false;
+  }
+
+  void _onDeletedIds(Set<int> ids) {
+    if (_selected != null && ids.contains(_selected)) {
+      setState(() => _selected = null);
+    }
+  }
+
+  void _updateTrayCounts({bool isReceiving = true, required int active, required int outForDelivery}) {
+    if (isReceiving) {
+      _recvActive = active;
+      _recvOut = outForDelivery;
+    } else {
+      _sendActive = active;
+      _sendOut = outForDelivery;
+    }
+    updateDesktopTraySummary(
+      activeCount: _recvActive + _sendActive,
+      outForDeliveryCount: _recvOut + _sendOut,
+    );
+  }
 
   Future<void> _add() async {
     final created = await Navigator.push<Pkg>(context, MaterialPageRoute(builder: (_) => const AddScreen()));
@@ -79,10 +181,32 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= wideBreakpoint;
-    final lists = TabBarView(children: [
-      PackageList(view: 'active', direction: 'receiving', selected: wide ? _selected : null, onOpen: _open),
-      PackageList(view: 'active', direction: 'sending', selected: wide ? _selected : null, onOpen: _open),
-      PackageList(view: 'history', selected: wide ? _selected : null, onOpen: _open),
+    final lists = TabBarView(controller: _tabs, children: [
+      PackageList(
+        key: _listKeys[0],
+        view: 'active',
+        direction: 'receiving',
+        selected: wide ? _selected : null,
+        onOpen: _open,
+        onDeletedIds: _onDeletedIds,
+        onActiveCounts: (a, o) => _updateTrayCounts(isReceiving: true, active: a, outForDelivery: o),
+      ),
+      PackageList(
+        key: _listKeys[1],
+        view: 'active',
+        direction: 'sending',
+        selected: wide ? _selected : null,
+        onOpen: _open,
+        onDeletedIds: _onDeletedIds,
+        onActiveCounts: (a, o) => _updateTrayCounts(isReceiving: false, active: a, outForDelivery: o),
+      ),
+      PackageList(
+        key: _listKeys[2],
+        view: 'history',
+        selected: wide ? _selected : null,
+        onOpen: _open,
+        onDeletedIds: _onDeletedIds,
+      ),
     ]);
     final content = Column(children: [
       ListenableBuilder(
@@ -132,10 +256,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     ]);
 
-    return DefaultTabController(
-      length: 3,
-      initialIndex: widget.initialTab,
-      child: Scaffold(
+    return Scaffold(
         appBar: AppBar(
           titleSpacing: 12,
           title: const Row(children: [
@@ -172,7 +293,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: const Icon(Icons.settings_outlined),
                 onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()))),
           ],
-          bottom: const TabBar(tabs: [
+          bottom: TabBar(controller: _tabs, tabs: const [
             Tab(text: 'Receiving'),
             Tab(text: 'Sending'),
             Tab(text: 'History'),
@@ -182,8 +303,7 @@ class _HomeScreenState extends State<HomeScreen> {
         floatingActionButton: wide
             ? null
             : FloatingActionButton(tooltip: 'Add package', onPressed: _add, child: const Icon(Icons.add)),
-      ),
-    );
+      );
   }
 }
 
@@ -221,6 +341,7 @@ const _stateFilters = <(String?, String)>[
   ('info_received', 'Info received'),
   ('pending', 'Pending'),
   ('not_found', 'Not found'),
+  ('carrier_unsupported', 'Carrier unsupported'),
 ];
 
 const _sortOptions = <(String, String)>[
@@ -232,11 +353,21 @@ const _sortOptions = <(String, String)>[
 ];
 
 class PackageList extends StatefulWidget {
-  const PackageList({super.key, required this.view, this.direction, required this.onOpen, this.selected});
+  const PackageList({
+    super.key,
+    required this.view,
+    this.direction,
+    required this.onOpen,
+    this.selected,
+    this.onDeletedIds,
+    this.onActiveCounts,
+  });
   final String view;
   final String? direction;
   final void Function(Pkg) onOpen;
   final int? selected;
+  final void Function(Set<int> deletedIds)? onDeletedIds;
+  final void Function(int activeCount, int outForDeliveryCount)? onActiveCounts;
   @override
   State<PackageList> createState() => _PackageListState();
 }
@@ -248,6 +379,7 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
   Timer? _searchDebounce;
 
   final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
   String _query = '';
   String? _stateFilter;
   String _sort = 'newest';
@@ -282,6 +414,7 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
     _timer?.cancel();
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -298,6 +431,10 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
       app.markOnline();
       if (!_hasActiveFilter) {
         app.cachePackages(_cacheKey, items);
+        if (widget.view == 'active') {
+          final outCount = items.where((p) => p.state == 'out_for_delivery').length;
+          widget.onActiveCounts?.call(items.length, outCount);
+        }
       }
       setState(() {
         _items = items;
@@ -321,9 +458,49 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
     }
   }
 
+  void focusSearch() {
+    if (!_showFilters) setState(() => _showFilters = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
+  void _clearFilters({bool hideBar = false}) {
+    _searchDebounce?.cancel();
+    _searchCtrl.clear();
+    setState(() {
+      _query = '';
+      _stateFilter = null;
+      _sort = 'newest';
+      if (hideBar) _showFilters = false;
+    });
+    _load();
+  }
+
+  bool handleEscape() {
+    if (_multiSelect) {
+      setState(() => _checked.clear());
+      return true;
+    }
+    if (_hasActiveFilter || _showFilters) {
+      _searchFocus.unfocus();
+      _clearFilters(hideBar: true);
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _pull() async {
     try {
-      if (widget.view == 'active') await app.api.refreshAll();
+      if (widget.view == 'active') {
+        final r = await app.api.refreshAll();
+        final n = (r['refreshed'] ?? 0) as int;
+        final recent = (r['skipped_recent'] ?? 0) as int;
+        final wait = (r['retry_after_seconds'] ?? 0) as int;
+        if (mounted && n == 0 && recent > 0) {
+          toast(context, wait > 0 ? 'Checked just now — try again in ${wait}s' : 'Everything was checked less than a minute ago');
+        }
+      }
     } catch (e) {
       if (mounted && !app.offline) showError(context, e);
     }
@@ -354,10 +531,10 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
         _checked.clear();
         toast(context, archive ? 'Moved $ok package(s) to History' : 'Restored $ok package(s)');
       }
-      app.packagesChanged();
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
+      if (ok > 0) app.packagesChanged();
       if (mounted) setState(() => _bulkBusy = false);
     }
   }
@@ -374,20 +551,23 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
     );
     if (!yes || !mounted) return;
     setState(() => _bulkBusy = true);
-    var ok = 0;
+    final deleted = <int>{};
     try {
       for (final id in ids) {
         await app.api.deletePackage(id);
-        ok++;
+        deleted.add(id);
       }
       if (mounted) {
         _checked.clear();
-        toast(context, 'Deleted $ok package(s)');
+        toast(context, 'Deleted ${deleted.length} package(s)');
       }
-      app.packagesChanged();
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
+      if (deleted.isNotEmpty) {
+        widget.onDeletedIds?.call(deleted);
+        app.packagesChanged();
+      }
       if (mounted) setState(() => _bulkBusy = false);
     }
   }
@@ -410,10 +590,10 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
         ok++;
       }
       if (mounted) toast(context, 'Moved $ok delivered package(s) to History');
-      app.packagesChanged();
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
+      if (ok > 0) app.packagesChanged();
       if (mounted) setState(() => _bulkBusy = false);
     }
   }
@@ -462,6 +642,13 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
             ),
             onPressed: () => setState(() => _showFilters = !_showFilters),
           ),
+          if (_hasActiveFilter)
+            TextButton.icon(
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              onPressed: () => _clearFilters(),
+              icon: const Icon(Icons.filter_alt_off, size: 16),
+              label: const Text('Clear filters', style: TextStyle(fontSize: 12.5)),
+            ),
           if (deliveredCount > 0)
             TextButton.icon(
               style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
@@ -483,6 +670,7 @@ class _PackageListState extends State<PackageList> with AutomaticKeepAliveClient
           child: Column(children: [
             TextField(
               controller: _searchCtrl,
+              focusNode: _searchFocus,
               decoration: InputDecoration(
                 isDense: true,
                 hintText: 'Search number or description',

@@ -475,3 +475,5 @@ class Poller(threading.Thread):
 
     def stop(self):
         self._halt.set()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout=5)

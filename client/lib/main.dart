@@ -16,9 +16,47 @@ import 'widgets/common.dart';
 
 const _shareChannel = MethodChannel('packagebuddy/share');
 
+const _kPendingIntentTtl = Duration(minutes: 5);
+String? _pendingSharedText;
+DateTime? _pendingSharedAt;
+int? _pendingPackageId;
+DateTime? _pendingPackageAt;
+
+void _flushPendingIntents() {
+  final now = DateTime.now();
+  if (_pendingSharedAt != null && now.difference(_pendingSharedAt!) > _kPendingIntentTtl) {
+    _pendingSharedText = null;
+    _pendingSharedAt = null;
+  }
+  if (_pendingPackageAt != null && now.difference(_pendingPackageAt!) > _kPendingIntentTtl) {
+    _pendingPackageId = null;
+    _pendingPackageAt = null;
+  }
+  if (!app.ready || app.user == null) return;
+  if (_pendingSharedText == null && _pendingPackageId == null) return;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final nav = navigatorKey.currentState;
+    if (nav == null || !app.ready || app.user == null) return;
+    final shared = _pendingSharedText;
+    if (shared != null) {
+      _pendingSharedText = null;
+      _pendingSharedAt = null;
+      nav.push(MaterialPageRoute(builder: (_) => AddScreen(initialNumber: shared)));
+      return;
+    }
+    final pkgId = _pendingPackageId;
+    if (pkgId != null) {
+      _pendingPackageId = null;
+      _pendingPackageAt = null;
+      nav.push(MaterialPageRoute(builder: (_) => DetailScreen(packageId: pkgId)));
+    }
+  });
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await app.init();
+  app.addListener(_flushPendingIntents);
   onOpenPackage = _openPackage;
   await initNotifications();
   await initDesktop();
@@ -44,28 +82,16 @@ void _initShareListener() {
 }
 
 void _openAddWithSharedText(String raw) {
-  void go() {
-    final nav = navigatorKey.currentState;
-    if (nav == null || !app.ready || app.user == null) {
-      Future.delayed(const Duration(milliseconds: 300), go);
-      return;
-    }
-    nav.push(MaterialPageRoute(builder: (_) => AddScreen(initialNumber: raw)));
-  }
-  go();
+  _pendingSharedText = raw;
+  _pendingSharedAt = DateTime.now();
+  _flushPendingIntents();
 }
 
 void _openPackage(int id) {
   showDesktopWindow();
-  void go() {
-    final nav = navigatorKey.currentState;
-    if (nav == null || !app.ready || app.user == null) {
-      Future.delayed(const Duration(milliseconds: 300), go);
-      return;
-    }
-    nav.push(MaterialPageRoute(builder: (_) => DetailScreen(packageId: id)));
-  }
-  go();
+  _pendingPackageId = id;
+  _pendingPackageAt = DateTime.now();
+  _flushPendingIntents();
 }
 
 class PackageBuddyApp extends StatelessWidget {
@@ -85,9 +111,11 @@ class PackageBuddyApp extends StatelessWidget {
             ? const Scaffold(body: Center(child: AppLogo(size: 150)))
             : app.user != null
                 ? StartupHooks(child: HomeScreen(key: ValueKey(app.user!.id), initialTab: _initialTab()))
-                : (app.offline && app.api.token != null)
-                    ? const _OfflineRetryScreen()
-                    : const LoginScreen(),
+                : app.keyringLocked
+                    ? const _KeyringLockedScreen()
+                    : (app.offline && app.api.token != null)
+                        ? const _OfflineRetryScreen()
+                        : const LoginScreen(),
       ),
     );
   }
@@ -181,4 +209,65 @@ class _StartupHooksState extends State<StartupHooks> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+class _KeyringLockedScreen extends StatefulWidget {
+  const _KeyringLockedScreen();
+  @override
+  State<_KeyringLockedScreen> createState() => _KeyringLockedScreenState();
+}
+
+class _KeyringLockedScreenState extends State<_KeyringLockedScreen> {
+  bool _retrying = false;
+
+  Future<void> _retry() async {
+    setState(() => _retrying = true);
+    final ok = await app.retryKeyringUnlock();
+    if (mounted) {
+      setState(() => _retrying = false);
+      if (!ok && app.keyringLocked) {
+        toast(context, 'Keyring is still locked. Unlock your desktop keyring and try again.');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const AppLogo(size: 120),
+              const SizedBox(height: 16),
+              const Text('Keyring locked', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w400)),
+              const SizedBox(height: 8),
+              Text(
+                'Your saved login token is stored in your system keyring, which is not unlocked yet. '
+                'Unlock your keyring and tap Retry to restore your session without signing in again.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: theme.colorScheme.onSurface.withValues(alpha: 0.75)),
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _retrying ? null : _retry,
+                icon: _retrying
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.lock_open),
+                label: const Text('Retry'),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => app.logout(),
+                child: const Text('Sign in again'),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
 }

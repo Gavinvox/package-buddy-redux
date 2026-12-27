@@ -43,6 +43,43 @@ class _BarcodeScannerScreenState extends State<_BarcodeScannerScreen> {
       ),
       body: MobileScanner(
         controller: _controller,
+        errorBuilder: (context, error) {
+          final denied = error.errorCode == MobileScannerErrorCode.permissionDenied;
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(
+                    denied ? Icons.no_photography_outlined : Icons.videocam_off_outlined,
+                    size: 56,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    denied ? 'Camera permission denied' : 'Camera unavailable',
+                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    denied
+                        ? 'Camera access is needed to scan tracking barcodes. Open Android Settings > Apps > Package Buddy Redux > Permissions and allow Camera, then try again.'
+                        : (error.errorDetails?.message ?? 'Could not start the camera on this device.'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.75)),
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Go back'),
+                  ),
+                ]),
+              ),
+            ),
+          );
+        },
         onDetect: (capture) {
           if (_done) return;
           for (final b in capture.barcodes) {

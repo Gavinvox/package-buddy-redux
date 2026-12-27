@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'desktop.dart';
 import 'version.dart';
 
 enum InstallResult { okRestart, openedInstaller, needInstallPermission, openedPage, failed }
@@ -112,6 +113,19 @@ Future<String?> _which(String name) async {
 
 Future<void> restartApp() async {
   final exe = Platform.resolvedExecutable;
-  await Process.start(exe, const [], mode: ProcessStartMode.detached, environment: Map.of(Platform.environment));
+  final env = Map.of(Platform.environment);
+  if (Platform.isLinux) {
+    // Release the tray icon and delay relaunch briefly so GTK single-instance
+    // releases its D-Bus name before the updated process starts.
+    await destroyDesktopTray();
+    await Process.start(
+      'sh',
+      ['-c', r'sleep 1; exec "$1"', '_', exe],
+      mode: ProcessStartMode.detached,
+      environment: env,
+    );
+  } else {
+    await Process.start(exe, const [], mode: ProcessStartMode.detached, environment: env);
+  }
   exit(0);
 }

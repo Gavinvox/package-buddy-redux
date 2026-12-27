@@ -1,8 +1,12 @@
 // Admin: users, 17TRACK quota, server settings and approvals.
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models.dart';
+import '../platform/save_file.dart';
 import '../state.dart';
+import '../updater.dart';
+import '../version.dart';
 import '../widgets/common.dart';
 import 'detail.dart' show outcomeText;
 
@@ -29,7 +33,11 @@ class _QuotaTab extends StatefulWidget {
 
 class _QuotaTabState extends State<_QuotaTab> {
   Map<String, dynamic>? _q;
+  Map<String, dynamic>? _poller;
+  String? _serverVersion;
+  AppRelease? _latestRelease;
   bool _busy = false;
+  bool _backingUp = false;
 
   @override
   void initState() {
@@ -39,11 +47,62 @@ class _QuotaTabState extends State<_QuotaTab> {
 
   Future<void> _load() async {
     try {
-      final q = await app.api.quota();
-      if (mounted) setState(() => _q = q);
+      final results = await Future.wait<dynamic>([
+        app.api.quota(),
+        app.api.pollerStatus().catchError((_) => <String, dynamic>{}),
+        app.api.health().catchError((_) => <String, dynamic>{}),
+      ]);
+      if (!mounted) return;
+      final health = results[2] as Map<String, dynamic>;
+      setState(() {
+        _q = results[0] as Map<String, dynamic>;
+        _poller = results[1] as Map<String, dynamic>;
+        _serverVersion = health['version']?.toString();
+      });
     } catch (e) {
       if (mounted) showError(context, e);
     }
+    fetchLatestRelease().then((rel) {
+      if (mounted && rel != null) setState(() => _latestRelease = rel);
+    }).catchError((_) {});
+  }
+
+  Future<void> _downloadBackup() async {
+    setState(() => _backingUp = true);
+    try {
+      final bytes = await app.api.downloadBackup();
+      final now = DateTime.now();
+      final stamp = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
+      final name = 'packagebuddy-backup-$stamp.sqlite3';
+      final where = await saveBytes(name, bytes, 'application/x-sqlite3');
+      if (where != null && mounted) toast(context, 'Saved $name to $where');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _backingUp = false);
+    }
+  }
+
+  String _formatPollTime(Object? raw) {
+    if (raw == null || raw.toString().isEmpty) return 'Not run yet';
+    final dt = DateTime.tryParse(raw.toString())?.toLocal();
+    if (dt == null) return raw.toString();
+    final y = dt.year;
+    final mo = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final h = dt.hour.toString().padLeft(2, '0');
+    final mi = dt.minute.toString().padLeft(2, '0');
+    return '$y-$mo-$d $h:$mi';
+  }
+
+  String _formatPollResult(Map<String, dynamic>? p) {
+    if (p == null || p['finished_at'] == null) return 'Waiting for first run';
+    final res = p['result'];
+    if (res is! Map) return 'Completed';
+    final refreshed = res['refreshed'] ?? 0;
+    final archived = res['auto_archived'] ?? 0;
+    final stopped = res['stopped'] ?? 0;
+    return 'Checked $refreshed, archived $archived, stopped $stopped';
   }
 
   Future<void> _set(String key, Object value) async {
@@ -127,6 +186,56 @@ class _QuotaTabState extends State<_QuotaTab> {
               ]),
             ),
           const SectionHeader('This server'),
+          if (_serverVersion != null) _kv('Server version', 'v$_serverVersion'),
+          if (_latestRelease != null && _serverVersion != null && isNewerVersion(_latestRelease!.version, _serverVersion!))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Material(
+                color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  child: Row(children: [
+                    Icon(Icons.system_update_alt, size: 20, color: theme.colorScheme.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Newer server release available: v${_latestRelease!.version}',
+                        style: const TextStyle(fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => launchUrl(Uri.parse(_latestRelease!.htmlUrl), mode: LaunchMode.externalApplication),
+                      child: const Text('Open release'),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
+          _kv('Last background poll', _formatPollTime(_poller?['finished_at'])),
+          _kv('Last poll result', _formatPollResult(_poller)),
+          if (_poller?['error'] != null && _poller!['error'].toString().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+              child: Material(
+                color: theme.colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Icon(Icons.error_outline, size: 18, color: theme.colorScheme.onErrorContainer),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Poller error: ${_poller!['error']}',
+                        style: TextStyle(fontSize: 13, color: theme.colorScheme.onErrorContainer),
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
+          const SizedBox(height: 6),
           _kv('Numbers on the server', server['shipments_total']),
           _kv('Registered with 17TRACK', server['shipments_registered']),
           _kv('Stopped (delivered and archived)', server['shipments_stopped']),
@@ -135,10 +244,18 @@ class _QuotaTabState extends State<_QuotaTab> {
           _kv('Waiting for approval', server['packages_awaiting_approval']),
           Padding(
             padding: const EdgeInsets.all(16),
-            child: OutlinedButton.icon(
-                onPressed: _busy ? null : _pollNow,
-                icon: const Icon(Icons.sync),
-                label: const Text('Check everything now (free)')),
+            child: Wrap(spacing: 10, runSpacing: 10, children: [
+              OutlinedButton.icon(
+                  onPressed: _busy ? null : _pollNow,
+                  icon: const Icon(Icons.sync),
+                  label: const Text('Check everything now (free)')),
+              OutlinedButton.icon(
+                  onPressed: _backingUp ? null : _downloadBackup,
+                  icon: _backingUp
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.backup_outlined),
+                  label: const Text('Download SQLite backup')),
+            ]),
           ),
           const SectionHeader('Quota rules'),
           SwitchListTile(
@@ -156,7 +273,7 @@ class _QuotaTabState extends State<_QuotaTab> {
           ),
           ListTile(
             title: const Text('Move delivered packages to History after'),
-            subtitle: Text('${settings['auto_archive_days']} days'),
+            subtitle: Text(settings['auto_archive_days'] == 0 ? 'Never' : '${settings['auto_archive_days']} days'),
             trailing: const Icon(Icons.edit),
             onTap: () => _number('auto_archive_days', 'Days before History', (settings['auto_archive_days'] ?? 7) as int,
                 '0 = never move them automatically'),

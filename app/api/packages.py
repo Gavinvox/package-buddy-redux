@@ -133,6 +133,16 @@ def patch_package(pid: int, body: PackagePatch, user: User = Depends(current_use
         p.carrier_name = carriers.carrier_name(p.carrier_code)
         if p.shipment and not p.shipment.registered:
             p.shipment.carrier_code = p.carrier_code
+            p.shipment.carrier_name = p.carrier_name
+            p.shipment.register_error = None
+            p.shipment.register_error_code = None
+            p.shipment.last_register_attempt_at = None
+            p.shipment.state = "pending"
+            p.shipment.updated_at = utcnow()
+        if p.tracking_mode == "tracked" and (not p.shipment or not p.shipment.registered):
+            p.state = "pending"
+            p.status_code = 0
+            p.note = None
     if body.archived is not None and body.archived != p.archived:
         p.archived = body.archived
         p.archived_at = utcnow() if body.archived else None

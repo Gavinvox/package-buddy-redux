@@ -49,6 +49,9 @@ class LegacyItem:
     days_in_transit: int | None = None
     events: list[dict] | None = None
     note: str | None = None
+    created_at: datetime | None = None
+    archived_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 @dataclass
@@ -165,6 +168,21 @@ def parse_android_backup(data: bytes) -> list[LegacyItem]:
     return parse_sqlite(db, extra)
 
 
+def _parse_iso_dt(value) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 def parse_redux_json(data: bytes) -> list[LegacyItem]:
     """Read a Package Buddy Redux JSON export produced by GET /api/v1/export."""
     try:
@@ -208,6 +226,9 @@ def parse_redux_json(data: bytes) -> list[LegacyItem]:
             days_in_transit=p.get("days_in_transit") if isinstance(p.get("days_in_transit"), int) else None,
             events=events,
             note=str(p.get("note")) if p.get("note") else None,
+            created_at=_parse_iso_dt(p.get("created_at")),
+            archived_at=_parse_iso_dt(p.get("archived_at")),
+            updated_at=_parse_iso_dt(p.get("updated_at")),
         ))
     return items
 
@@ -326,6 +347,7 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
     rep = ImportReport(total=len(items))
     existing = set(db.scalars(select(Package.tracking_number).where(Package.user_id == user.id)).all())
     to_register: list[Package] = []
+    added_pkgs: list[Package] = []
     for it in items:
         number = tracking.normalize_number(it.number)
         if number in existing:
@@ -339,7 +361,8 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
                           carrier_name=it.carrier_name or carriers.carrier_name(code),
                           description=it.description[:500],
                           direction="receiving" if it.receiving else "sending", archived=it.archived,
-                          archived_at=utcnow() if it.archived else None, tracking_mode="not_tracked",
+                          created_at=it.created_at or utcnow(),
+                          archived_at=(it.archived_at or utcnow()) if it.archived else None, tracking_mode="not_tracked",
                           source=source, state=state, status_text=it.status or None,
                           status_code=STATE_CODE.get(state, 0), eta=it.eta,
                           last_location=it.last_location, last_event_time=it.last_event_time,
@@ -363,7 +386,9 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
                           delivered_at=when if state == "delivered" else None,
                           events_json=json.dumps(_legacy_events(it.details)),
                           note="Imported from the old Package Buddy app.")
-        if it.last_update_ms:
+        if it.updated_at:
+            pkg.updated_at = it.updated_at
+        elif it.last_update_ms:
             pkg.updated_at = datetime.fromtimestamp(it.last_update_ms / 1000, tz=timezone.utc)
         rep.imported += 1
         if it.archived:
@@ -371,6 +396,7 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
             rep.not_tracked += 1
             if not dry_run:
                 db.add(pkg)
+                added_pkgs.append(pkg)
             continue
         rep.active += 1
         sh = db.scalar(select(Shipment).where(Shipment.number == number))
@@ -378,6 +404,7 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
             rep.linked_free += 1
             if not dry_run:
                 db.add(pkg)
+                added_pkgs.append(pkg)
                 db.flush()
                 tracking.start_tracking(db, user, pkg)
             continue
@@ -387,10 +414,12 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
                 rep.would_use_quota += 1
             if not dry_run:
                 db.add(pkg)
+                added_pkgs.append(pkg)
             continue
         rep.would_use_quota += 1
         if not dry_run:
             db.add(pkg)
+            added_pkgs.append(pkg)
             to_register.append(pkg)
     if dry_run:
         return rep
@@ -408,6 +437,5 @@ def import_items(db: Session, user: User, items: list[LegacyItem], source: str,
         else:
             rep.errors.append(f"{pkg.tracking_number}: {outcome} ({pkg.note or ''})")
     db.flush()
-    rep.package_ids = [p.id for p in db.scalars(select(Package).where(Package.user_id == user.id,
-                                                                      Package.source == source)).all()]
+    rep.package_ids = [p.id for p in added_pkgs]
     return rep

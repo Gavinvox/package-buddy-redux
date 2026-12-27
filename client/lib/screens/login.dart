@@ -54,7 +54,7 @@ class _LoginScreenState extends State<LoginScreen> {
         title: const Text('Reset password'),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text('Enter your username and your one-time recovery code from Settings.'),
+            const Text('Enter your username and your one-time recovery code from Settings. Resetting your password will sign out all existing sessions and revoke all API tokens.'),
             const SizedBox(height: 12),
             TextField(controller: userCtrl, decoration: const InputDecoration(labelText: 'Username')),
             const SizedBox(height: 10),

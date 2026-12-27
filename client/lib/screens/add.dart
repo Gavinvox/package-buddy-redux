@@ -11,6 +11,49 @@ import '../widgets/common.dart';
 import '../widgets/scanner.dart';
 import 'detail.dart' show outcomeText;
 
+const _kTrackingQueryKeys = {
+  'tlabels',
+  'qtc_tlabels1',
+  'tracknum',
+  'tracknums',
+  'trackingnumber',
+  'tracking_number',
+  'trknbr',
+  'tracknumbers',
+  'tracking-id',
+  'trackingid',
+  'origtracknum',
+  'track',
+  'id',
+  'code',
+};
+
+/// Extract a plausible tracking number from shared text, URLs, or barcode scans.
+String extractTrackingNumber(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return trimmed;
+  // 1. Check any http(s) URLs for common carrier tracking query parameters first.
+  for (final m in RegExp(r'https?://\S+', caseSensitive: false).allMatches(trimmed)) {
+    final rawUrl = m.group(0)!.replaceAll(RegExp(r'[),.;!?\]>"]+$'), '');
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) continue;
+    for (final entry in uri.queryParameters.entries) {
+      if (!_kTrackingQueryKeys.contains(entry.key.toLowerCase())) continue;
+      final candidate = entry.value.trim().replaceAll(RegExp(r'[\s-]+'), '');
+      if (RegExp(r'^(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,40}$').hasMatch(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  // 2. Plain tracking number (must contain at least one digit).
+  if (RegExp(r'^(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,40}$').hasMatch(trimmed)) {
+    return trimmed;
+  }
+  // 3. Scan freeform text for a 10–34 char alphanumeric token containing at least one digit.
+  final m = RegExp(r'\b(?=[A-Z0-9]*\d)[A-Z0-9]{10,34}\b').firstMatch(trimmed.toUpperCase());
+  return m?.group(0) ?? trimmed;
+}
+
 class AddScreen extends StatefulWidget {
   const AddScreen({super.key, this.initialNumber});
   final String? initialNumber;
@@ -41,13 +84,7 @@ class _AddScreenState extends State<AddScreen> {
     }
   }
 
-  /// Extract a plausible tracking number from shared/pasted text.
-  static String _extractTrackingNumber(String raw) {
-    final trimmed = raw.trim();
-    if (RegExp(r'^[A-Za-z0-9]{8,40}$').hasMatch(trimmed)) return trimmed;
-    final m = RegExp(r'\b([A-Z0-9]{10,34})\b').firstMatch(trimmed.toUpperCase());
-    return m?.group(1) ?? trimmed;
-  }
+  static String _extractTrackingNumber(String raw) => extractTrackingNumber(raw);
 
   Future<void> _checkClipboard() async {
     try {

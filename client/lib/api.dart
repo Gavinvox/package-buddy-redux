@@ -94,8 +94,8 @@ class Api {
   Future<void> changePassword(String current, String next) =>
       post('/me/password', {'current_password': current, 'new_password': next});
 
-  Future<String> generateRecoveryCode() async {
-    final j = await post('/me/recovery-code');
+  Future<String> generateRecoveryCode(String currentPassword) async {
+    final j = await post('/me/recovery-code', {'current_password': currentPassword});
     return j['recovery_code'] as String;
   }
 
@@ -181,4 +181,10 @@ class Api {
   Future<String> approve(int id) async => (await post('/admin/approvals/$id/approve'))['outcome'] as String;
   Future<void> reject(int id) => post('/admin/approvals/$id/reject');
   Future<Map<String, dynamic>> pollNow() async => (await post('/admin/poll-now')) as Map<String, dynamic>;
+  Future<Map<String, dynamic>> pollerStatus() async => (await get('/admin/poller')) as Map<String, dynamic>;
+  Future<Uint8List> downloadBackup() async {
+    final r = await _http.get(_u('/admin/backup'), headers: _headers);
+    if (r.statusCode != 200) _decode(r);
+    return r.bodyBytes;
+  }
 }

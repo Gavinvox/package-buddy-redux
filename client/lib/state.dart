@@ -20,6 +20,8 @@ class AppState extends ChangeNotifier {
   UserInfo? user;
   bool offline = false;
   String? offlineError;
+  bool keyringLocked = false;
+  String? keyringError;
   ThemeMode themeMode = ThemeMode.dark; // dark by default
   String serverUrl = '';
 
@@ -45,10 +47,18 @@ class AppState extends ChangeNotifier {
       _ => ThemeMode.dark,
     };
     serverUrl = _prefs.getString('server_url') ?? (kIsWeb ? sameOrigin : '');
-    final token = await readSavedToken(_prefs);
-    api = Api(baseUrl: serverUrl, token: token);
-    if (api.token != null && serverUrl.isNotEmpty) {
-      await _loadSession();
+    final tokRes = await readSavedTokenStatus(_prefs);
+    if (tokRes.status == TokenReadStatus.locked) {
+      keyringLocked = true;
+      keyringError = tokRes.error;
+      api = Api(baseUrl: serverUrl, token: null);
+    } else {
+      keyringLocked = false;
+      keyringError = null;
+      api = Api(baseUrl: serverUrl, token: tokRes.token);
+      if (api.token != null && serverUrl.isNotEmpty) {
+        await _loadSession();
+      }
     }
     ready = true;
     notifyListeners();
@@ -114,6 +124,26 @@ class AppState extends ChangeNotifier {
     return ok;
   }
 
+  Future<bool> retryKeyringUnlock() async {
+    final tokRes = await readSavedTokenStatus(_prefs, retries: 2, retryDelay: const Duration(milliseconds: 600));
+    if (tokRes.status == TokenReadStatus.locked) {
+      keyringLocked = true;
+      keyringError = tokRes.error;
+      notifyListeners();
+      return false;
+    }
+    keyringLocked = false;
+    keyringError = null;
+    api = Api(baseUrl: serverUrl, token: tokRes.token);
+    var ok = false;
+    if (api.token != null && serverUrl.isNotEmpty) {
+      ok = await _loadSession();
+      if (ok) packagesChanged();
+    }
+    notifyListeners();
+    return ok;
+  }
+
   Future<void> refreshUser() async {
     if (api.token == null) return;
     try {
@@ -173,6 +203,8 @@ class AppState extends ChangeNotifier {
     user = await api.me();
     offline = false;
     offlineError = null;
+    keyringLocked = false;
+    keyringError = null;
     await _prefs.setString(_kCachedUser, jsonEncode(user!.j));
     await _prefs.remove(kNotifyCursor); // new session: start notifications from now
     if (notificationsSupported) {
@@ -193,6 +225,8 @@ class AppState extends ChangeNotifier {
     user = null;
     offline = false;
     offlineError = null;
+    keyringLocked = false;
+    keyringError = null;
     await deleteSavedToken(_prefs);
     await _clearCache();
   }

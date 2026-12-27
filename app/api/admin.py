@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+import os
+import sqlite3
+import tempfile
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -146,3 +153,41 @@ def sync_account(_: User = Depends(admin_user), db: Session = Depends(get_db)):
 @router.get("/poller", summary="Last poll result")
 def poller_status(_: User = Depends(admin_user)):
     return tracking.last_poll
+
+def _unlink_quiet(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+@router.get("/backup", summary="Download a consistent online SQLite backup of the server database")
+def download_backup(_: User = Depends(admin_user), db: Session = Depends(get_db)):
+    bind = db.get_bind()
+    db_path = getattr(getattr(bind, "url", None), "database", None)
+    if not db_path or db_path == ":memory:" or not os.path.isfile(db_path):
+        raise HTTPException(500, "SQLite database file is not available for backup.")
+    fd, tmp_path = tempfile.mkstemp(prefix="packagebuddy-backup-", suffix=".sqlite3")
+    os.close(fd)
+    src = None
+    dst = None
+    try:
+        src = sqlite3.connect(db_path, timeout=30)
+        dst = sqlite3.connect(tmp_path)
+        src.backup(dst)
+        dst.commit()
+    except Exception as e:  # noqa: BLE001
+        _unlink_quiet(tmp_path)
+        raise HTTPException(500, f"Could not create SQLite backup: {e}") from e
+    finally:
+        if dst is not None:
+            dst.close()
+        if src is not None:
+            src.close()
+    fname = f"packagebuddy-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.sqlite3"
+    return FileResponse(
+        tmp_path,
+        media_type="application/x-sqlite3",
+        filename=fname,
+        background=BackgroundTask(_unlink_quiet, tmp_path),
+    )

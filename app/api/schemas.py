@@ -76,6 +76,10 @@ class PasswordChange(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=200)
 
 
+class RecoveryCodeRequest(BaseModel):
+    current_password: str
+
+
 class RecoveryCodeOut(BaseModel):
     recovery_code: str = Field(description="Shown only once. Store it somewhere safe.")
 
@@ -119,6 +123,7 @@ class PackageOut(BaseModel):
     description: str
     direction: str
     archived: bool
+    archived_at: Optional[datetime] = None
     tracking_mode: str
     state: str
     state_label: str
@@ -148,7 +153,7 @@ class PackageOut(BaseModel):
         return cls(
             id=p.id, tracking_number=p.tracking_number, carrier_code=p.carrier_code,
             carrier_name=p.carrier_name or carriers.carrier_name(p.carrier_code),
-            description=p.description, direction=p.direction, archived=p.archived,
+            description=p.description, direction=p.direction, archived=p.archived, archived_at=p.archived_at,
             tracking_mode=p.tracking_mode, state=p.state, state_label=STATES.get(p.state, p.state),
             status_text=p.status_text, status_code=p.status_code, eta=p.eta, last_location=p.last_location,
             last_event_time=p.last_event_time, delivered_at=p.delivered_at, days_in_transit=p.days_in_transit,

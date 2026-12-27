@@ -37,6 +37,16 @@ Future<void> quitDesktop() async {
   await _controller.quit();
 }
 
+Future<void> destroyDesktopTray() async {
+  if (!desktopSupported) return;
+  await _controller.destroyTray();
+}
+
+Future<void> updateDesktopTraySummary({required int activeCount, required int outForDeliveryCount}) async {
+  if (!desktopSupported) return;
+  await _controller.updateTraySummary(activeCount: activeCount, outForDeliveryCount: outForDeliveryCount);
+}
+
 Future<(bool closeToTray, bool autostart, bool startMinimized)> loadDesktopSettings() async {
   final p = await SharedPreferences.getInstance();
   return (p.getBool(kCloseToTray) ?? true, p.getBool(kAutostart) ?? true, p.getBool(kStartMinimized) ?? true);
@@ -53,6 +63,7 @@ Future<void> saveDesktopSettings({bool? closeToTray, bool? autostart, bool? star
 
 class _DesktopController with TrayListener, WindowListener {
   bool _ready = false;
+  String _lastTrayLabel = 'Package Buddy Redux';
 
   Future<void> init() async {
     try {
@@ -80,13 +91,38 @@ class _DesktopController with TrayListener, WindowListener {
     await windowManager.focus();
   }
 
-  Future<void> quit() async {
+  Future<void> destroyTray() async {
     try {
-      await windowManager.setPreventClose(false);
       if (_ready) {
         trayManager.removeListener(this);
         await trayManager.destroy();
+        _ready = false;
       }
+    } catch (_) {}
+  }
+
+  Future<void> updateTraySummary({required int activeCount, required int outForDeliveryCount}) async {
+    if (!_ready) return;
+    final String label;
+    if (activeCount <= 0) {
+      label = 'Package Buddy Redux';
+    } else if (outForDeliveryCount > 0) {
+      label = 'Package Buddy Redux — $activeCount active ($outForDeliveryCount out for delivery)';
+    } else {
+      label = 'Package Buddy Redux — $activeCount active';
+    }
+    if (label == _lastTrayLabel) return;
+    _lastTrayLabel = label;
+    try {
+      await trayManager.setToolTip(label);
+      await trayManager.setTitle(label);
+    } catch (_) {}
+  }
+
+  Future<void> quit() async {
+    try {
+      await windowManager.setPreventClose(false);
+      await destroyTray();
     } catch (_) {}
     try {
       await windowManager.destroy();

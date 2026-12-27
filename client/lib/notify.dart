@@ -31,9 +31,12 @@ final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin(
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 void Function(int packageId)? onOpenPackage;
 int? pendingOpenPackage;
+bool _foregroundInitialized = false;
 
 Future<bool> _initPlugin({bool foreground = false}) async {
   if (!notificationsSupported) return false;
+  final useFg = foreground || _foregroundInitialized;
+  if (_foregroundInitialized) return true;
   try {
     await _plugin.initialize(
       settings: InitializationSettings(
@@ -41,8 +44,9 @@ Future<bool> _initPlugin({bool foreground = false}) async {
         linux: LinuxInitializationSettings(
             defaultActionName: 'Open package', defaultIcon: ThemeLinuxIcon('net.packagebuddy.selfhosted.packagebuddy')),
       ),
-      onDidReceiveNotificationResponse: foreground ? _onTap : null,
+      onDidReceiveNotificationResponse: useFg ? _onTap : null,
     );
+    if (useFg) _foregroundInitialized = true;
     return true;
   } catch (_) {
     return false;
@@ -233,7 +237,7 @@ Future<void> _maybeAskBatteryExemption(BuildContext context) async {
 /// Shared by the background job and the desktop timer.
 /// Returns the number of notifications shown, or -1 if the server check failed
 /// (used by Android WorkManager to retry transient failures).
-Future<int> checkForUpdates({bool refreshFirst = true}) async {
+Future<int> checkForUpdates({bool refreshFirst = true, bool background = false}) async {
   final p = await SharedPreferences.getInstance();
   await p.reload();
   final enabled = p.getBool(kNotifyEnabled) ?? true;
@@ -283,7 +287,7 @@ Future<int> checkForUpdates({bool refreshFirst = true}) async {
     if (byPkg.isNotEmpty) {
       // Do NOT advance cursor if plugin init fails or notification permission is not granted,
       // otherwise alerts would be silently skipped forever.
-      if (!await _initPlugin() || !await permissionGranted()) {
+      if (!await _initPlugin(foreground: !background) || !await permissionGranted()) {
         return 0;
       }
       for (final e in byPkg.entries) {
@@ -346,7 +350,7 @@ Future<void> showPackageNotification(int packageId, Map<String, dynamic>? pkg, M
 void callbackDispatcher() {
   Workmanager().executeTask((task, input) async {
     WidgetsFlutterBinding.ensureInitialized();
-    final res = await checkForUpdates();
+    final res = await checkForUpdates(background: true);
     return res >= 0;
   });
 }

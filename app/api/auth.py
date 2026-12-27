@@ -15,7 +15,7 @@ from ..models import ApiToken, Package, User
 from ..security import hash_password, issue_token, verify_password
 from .deps import current_token, current_user
 from .schemas import (LoginIn, NewApiToken, PasswordChange, RecoverPasswordIn, RecoveryCodeOut,
-                      SignupIn, TokenInfo, TokenOut, UserOut)
+                      RecoveryCodeRequest, SignupIn, TokenInfo, TokenOut, UserOut)
 
 router = APIRouter(tags=["auth"])
 
@@ -27,27 +27,34 @@ _USER_MAX_FAILS = 5
 _IP_MAX_FAILS = 15
 _LOCKOUT_STEPS = (60, 120, 300, 900)  # progressive backoff seconds
 
-# key -> {"fails": [monotonic_ts, ...], "lock_until": float, "strikes": int}
-_ip_limits: dict[str, dict] = defaultdict(lambda: {"fails": [], "lock_until": 0.0, "strikes": 0})
-_user_limits: dict[str, dict] = defaultdict(lambda: {"fails": [], "lock_until": 0.0, "strikes": 0})
+_MAX_BUCKETS = 10_000
+_CLEANUP_INTERVAL = 60.0
+_last_cleanup = 0.0
+
+# key -> {"fails": [monotonic_ts, ...], "lock_until": float, "strikes": int, "last_seen": float}
+_ip_limits: dict[str, dict] = defaultdict(lambda: {"fails": [], "lock_until": 0.0, "strikes": 0, "last_seen": 0.0})
+_user_limits: dict[str, dict] = defaultdict(lambda: {"fails": [], "lock_until": 0.0, "strikes": 0, "last_seen": 0.0})
 
 
 def reset_rate_limits() -> None:
     """Clear in-memory rate-limit state (used by tests)."""
+    global _last_cleanup
     with _rl_lock:
         _ip_limits.clear()
         _user_limits.clear()
+        _last_cleanup = 0.0
 
 
 def _client_ip(request: Request) -> str:
+    # Prefer Cloudflare's authoritative header over X-Forwarded-For to prevent header spoofing.
+    cf = request.headers.get("cf-connecting-ip") or ""
+    if cf.strip():
+        return cf.strip()
     xff = request.headers.get("x-forwarded-for") or ""
     if xff:
         first = xff.split(",")[0].strip()
         if first:
             return first
-    cf = request.headers.get("cf-connecting-ip") or ""
-    if cf.strip():
-        return cf.strip()
     return request.client.host if request.client else "unknown"
 
 
@@ -56,10 +63,35 @@ def _prune(entry: dict, now: float) -> None:
     entry["fails"] = [t for t in entry["fails"] if t >= cutoff]
 
 
+def _cleanup_buckets(now: float, *, force: bool = False) -> None:
+    """Evict expired entries and cap dict sizes so memory stays bounded. Caller holds _rl_lock."""
+    global _last_cleanup
+    if not force and (now - _last_cleanup) < _CLEANUP_INTERVAL:
+        if len(_ip_limits) <= _MAX_BUCKETS and len(_user_limits) <= _MAX_BUCKETS:
+            return
+    _last_cleanup = now
+    for bucket in (_ip_limits, _user_limits):
+        stale = []
+        for k, e in bucket.items():
+            _prune(e, now)
+            last_seen = e.get("last_seen", 0.0)
+            lock_expired = e["lock_until"] <= now
+            if lock_expired and not e["fails"] and (now - last_seen) >= _WINDOW_SECONDS:
+                stale.append(k)
+        for k in stale:
+            bucket.pop(k, None)
+        if len(bucket) > _MAX_BUCKETS:
+            overflow = len(bucket) - _MAX_BUCKETS
+            oldest = sorted(bucket.items(), key=lambda kv: kv[1].get("last_seen", 0.0))[:overflow]
+            for k, _ in oldest:
+                bucket.pop(k, None)
+
+
 def _check_rate_limit(ip: str, username: str) -> None:
     now = time.monotonic()
     ukey = username.strip().lower()
     with _rl_lock:
+        _cleanup_buckets(now)
         wait = 0.0
         for bucket, key in ((_ip_limits, ip), (_user_limits, ukey)):
             if not key:
@@ -80,11 +112,17 @@ def _record_failure(ip: str, username: str) -> None:
     now = time.monotonic()
     ukey = username.strip().lower()
     with _rl_lock:
+        _cleanup_buckets(now)
         for bucket, key, limit in ((_ip_limits, ip, _IP_MAX_FAILS), (_user_limits, ukey, _USER_MAX_FAILS)):
             if not key:
                 continue
             e = bucket[key]
+            # Reset stale progressive strikes after a full quiet window past lockout expiry.
+            if e["lock_until"] <= now and e.get("last_seen", 0.0) > 0 and (now - e["last_seen"]) >= _WINDOW_SECONDS:
+                e["strikes"] = 0
+                e["lock_until"] = 0.0
             _prune(e, now)
+            e["last_seen"] = now
             e["fails"].append(now)
             if len(e["fails"]) >= limit:
                 step = _LOCKOUT_STEPS[min(e["strikes"], len(_LOCKOUT_STEPS) - 1)]
@@ -186,8 +224,10 @@ def change_password(body: PasswordChange, tok: ApiToken = Depends(current_token)
 
 @router.post("/me/recovery-code", response_model=RecoveryCodeOut,
              summary="Generate a new one-time password recovery code (replaces any previous code)")
-def generate_recovery_code(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def generate_recovery_code(body: RecoveryCodeRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
     u = db.get(User, user.id)
+    if not verify_password(body.current_password, u.password_hash):
+        raise HTTPException(400, "Current password is wrong")
     code = _generate_recovery_code()
     u.recovery_code_hash = hash_password(_normalize_recovery_code(code))
     return RecoveryCodeOut(recovery_code=code)
